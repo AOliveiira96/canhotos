@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' blob: data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Conferência de Canhotos</title>
+<style>
+/* Mesa de conferência: arquivos no topo, resumo, depois um bloco por fatura. Vermelho = falta, verde = ok. */
+:root{
+  --bg:#EEF1F6; --surface:#FFFFFF; --ink:#18202E; --muted:#5A6577; --line:#D5DBE5;
+  --carbon:#2447A3; --carbon-soft:#E3E9F8; --ok:#1E7A4B; --ok-soft:#E1F2E9; --warn:#9A5800; --warn-soft:#FBEFDC; --err:#B3261E; --err-soft:#FBE4E2;
+  --font-ui:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font-mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0E131B; --surface:#161D28; --ink:#E5E9F0; --muted:#97A2B4; --line:#2A3344;
+  --carbon:#88A6F2; --carbon-soft:#1D2840; --ok:#62C893; --ok-soft:#15291F; --warn:#E3A64A; --warn-soft:#2D2312; --err:#F28B82; --err-soft:#33191A; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0E131B; --surface:#161D28; --ink:#E5E9F0; --muted:#97A2B4; --line:#2A3344;
+  --carbon:#88A6F2; --carbon-soft:#1D2840; --ok:#62C893; --ok-soft:#15291F; --warn:#E3A64A; --warn-soft:#2D2312; --err:#F28B82; --err-soft:#33191A; color-scheme:dark}
+
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font-ui);font-size:15px;line-height:1.45;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:20px 48px}
+.wrap{max-width:920px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+h1{font-size:1.45rem;font-weight:700;margin:0;letter-spacing:-.01em;text-wrap:balance}
+h2{font-size:1rem;font-weight:600;margin:0}
+.sub{color:var(--muted);margin:4px 0 0;font-size:.92rem;max-width:65ch}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.drop{border:1.5px dashed var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.drop.over{border-color:var(--carbon);background:var(--carbon-soft)}
+.drop-t{font-weight:600}
+.drop-s{color:var(--muted);font-size:.86rem;margin:0}
+.drop-n{font-family:var(--font-mono);font-size:.85rem;color:var(--carbon);overflow-wrap:anywhere}
+.btn{appearance:none;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:inherit;font-weight:600;
+  border-radius:9px;padding:9px 14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px}
+.btn:focus-visible,input:focus-visible{outline:2px solid var(--carbon);outline-offset:2px}
+.btn.primary{background:var(--carbon);border-color:var(--carbon);color:var(--surface)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.small{min-height:34px;padding:6px 10px;font-size:.85rem}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.msg{font-size:.88rem;color:var(--muted);margin:0}
+.msg.err{color:var(--err)} .msg.warn{color:var(--warn)} .msg.ok{color:var(--ok)}
+.banner{background:var(--carbon-soft);color:var(--carbon);border-radius:10px;padding:10px 14px;font-size:.9rem;font-weight:500}
+
+.summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media (max-width:600px){.summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.stat b{font-size:1.5rem;font-variant-numeric:tabular-nums;line-height:1.1}
+.stat span{font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.stat.pend b{color:var(--err)} .stat.okk b{color:var(--ok)} .stat.orf b{color:var(--muted)}
+
+.fat{background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.fat-h{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line)}
+.fat-h .l{display:flex;flex-direction:column;gap:6px;min-width:0}
+.fat-n{font-family:var(--font-mono);font-weight:600;font-size:1.05rem}
+.bar{height:6px;background:var(--err-soft);border-radius:3px;overflow:hidden;width:180px;max-width:100%}
+.bar i{display:block;height:100%;background:var(--ok)}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:.74rem;font-weight:600;padding:3px 9px;border-radius:999px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
+.chip.ok{background:var(--ok-soft);color:var(--ok)} .chip.err{background:var(--err-soft);color:var(--err)}
+.tbl-wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.88rem}
+th{text-align:left;font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600;padding:8px 16px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px 16px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+td.mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+td.file{font-family:var(--font-mono);font-size:.8rem;color:var(--muted);overflow-wrap:anywhere;min-width:160px}
+tr.pend td:first-child{box-shadow:inset 3px 0 0 var(--err)}
+tr.pend{background:var(--err-soft)}
+.orphans li{font-family:var(--font-mono);font-size:.85rem;overflow-wrap:anywhere}
+.orphans ul{margin:0;padding-left:18px}
+.toggle{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:.9rem}
+.toggle input{width:17px;height:17px;accent-color:var(--carbon)}
+.foot{color:var(--muted);font-size:.8rem;margin:0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Conferência de Canhotos</h1>
+    <p class="sub">Selecione a fatura do SSW e os canhotos salvos pelo scanner. A página mostra, por fatura, o que já foi digitalizado (verde) e o que falta (vermelho), e junta todos os canhotos da fatura num PDF só para guardar no pendrive.</p>
+  </header>
+
+  <section class="panel" aria-label="Arquivos">
+    <div class="inputs">
+      <div class="drop" id="dropFat">
+        <div class="drop-t">1. Faturas do SSW</div>
+        <p class="drop-s">CSV direto do SSW ou o Excel convertido. Pode selecionar várias faturas de uma vez.</p>
+        <div class="row">
+          <button class="btn primary small" id="fatBtn" type="button">Escolher faturas</button>
+        </div>
+        <div class="drop-n" id="fatNames"></div>
+        <input type="file" id="fatIn" accept=".csv,.xlsx,.xls,text/csv" multiple hidden>
+      </div>
+      <div class="drop" id="dropPdf">
+        <div class="drop-t">2. Canhotos (PDFs)</div>
+        <p class="drop-s">O jeito mais fácil: no Nextcloud, abra Canhotos, marque a pasta do cliente e clique em Baixar. Depois escolha aqui o ZIP baixado. Também aceita os PDFs soltos ou uma pasta.</p>
+        <div class="row">
+          <button class="btn primary small" id="pdfBtn" type="button">Escolher ZIP ou PDFs</button>
+          <button class="btn small" id="dirBtn" type="button">Escolher pasta</button>
+        </div>
+        <div class="drop-n" id="pdfNames"></div>
+        <input type="file" id="dirIn" webkitdirectory directory multiple hidden>
+        <input type="file" id="pdfIn" accept=".pdf,.zip,application/pdf,application/zip" multiple hidden>
+      </div>
+    </div>
+    <p class="msg" id="loadMsg"></p>
+    <div class="row">
+      <button class="btn small" id="xlsBtn" type="button" disabled>Baixar relatório em Excel</button>
+      <button class="btn small" id="clearBtn" type="button">Limpar tudo</button>
+      <label class="toggle"><input type="checkbox" id="onlyPend"> Mostrar só o que falta</label>
+    </div>
+    <p class="msg" id="saveMsg"></p>
+  </section>
+
+  <div class="banner" id="exBanner">Exemplo com números fictícios. Selecione suas faturas e canhotos para conferir de verdade.</div>
+
+  <div class="summary" id="summary"></div>
+  <div id="fats" style="display:flex;flex-direction:column;gap:14px"></div>
+  <section class="panel" id="orphPanel" hidden>
+    <h2>Canhotos fora das faturas carregadas</h2>
+    <p class="msg">Normalmente são de clientes que não são arquivados por fatura, ou de faturas que você não selecionou. Se algum deveria estar numa fatura, confira se o número foi digitado certo.</p>
+    <div class="orphans"><ul id="orphList"></ul></div>
+  </section>
+
+  <p class="foot">Tudo é lido aqui no seu computador. As faturas e os PDFs não são enviados para nenhum lugar: a página é bloqueada para se comunicar com qualquer endereço de fora.</p>
+</div>
+
+<script src="xlsx.full.min.js"></script>
+<script src="jszip.min.js"></script>
+<script src="pdf-lib.min.js"></script>
+<script>
+(function(){
+const $ = id => document.getElementById(id);
+const st = { rows: [], fatFiles: [], pdfs: [], example: true };
+
+/* ---------- normalização ---------- */
+const norm = s => { const d = String(s == null ? "" : s).replace(/\D/g, ""); return d ? String(parseInt(d, 10)) : ""; };
+const ctNum = s => { const p = String(s == null ? "" : s).trim().split(/\s+/); return norm(p[p.length - 1]); };
+const nfList = s => String(s == null ? "" : s).split(/[\/,;|\s]+/).map(norm).filter(x => x && x !== "0");
+const key = s => String(s).toUpperCase().replace(/[\s.\-º°]/g, "");
+
+/* ---------- leitura das faturas ---------- */
+function parseRows(aoa, fileName){
+  let fat = null, hdr = null; const out = []; const loose = [];
+  const fromName = (fileName.match(/\d{3,}/g) || []).pop() || fileName.replace(/\.[^.]+$/, "");
+  for (const raw of aoa){
+    const c = raw.map(v => String(v == null ? "" : v).trim());
+    if (!c.some(Boolean)) continue;
+    const fi = c.findIndex(v => /^fatura\s*:?$/i.test(v));
+    if (fi >= 0){ const v = c.slice(fi + 1).find(Boolean); if (v) fat = v.replace(/\s+/g, ""); hdr = null; continue; }
+    const fm = c.map(v => v.match(/^fatura\s*:?\s*(\d+)/i)).find(Boolean);
+    if (fm){ fat = fm[1]; hdr = null; continue; }
+    const up = c.map(key);
+    const nfI = up.findIndex(v => v === "NF" || v === "NFE" || v === "NOTA" || v === "NOTAFISCAL" || v === "NUMERONF");
+    const ctI = up.indexOf("CTE");
+    if (nfI >= 0 && (ctI >= 0 || up.includes("CTRC") || c.filter(Boolean).length <= 3)){
+      hdr = { nf: nfI, ct: ctI, em: up.indexOf("EMISSAO"), cid: up.indexOf("CIDADE"), ctrc: up.indexOf("CTRC") };
+      continue;
+    }
+    if (hdr){
+      const nfs = nfList(c[hdr.nf]);
+      const ct = hdr.ct >= 0 ? ctNum(c[hdr.ct]) : "";
+      if (!nfs.length && !ct) continue;
+      out.push({ fatura: fat || fromName, ct, ctLabel: hdr.ct >= 0 ? c[hdr.ct] : "", nfs,
+        emissao: hdr.em >= 0 ? c[hdr.em] : "", cidade: hdr.cid >= 0 ? c[hdr.cid] : "", ctrc: hdr.ctrc >= 0 ? c[hdr.ctrc] : "" });
+    } else {
+      c.forEach(v => { if (/^\d{4,9}$/.test(v)) loose.push(v); });
+    }
+  }
+  if (!out.length && loose.length){
+    loose.forEach(v => out.push({ fatura: fat || fromName, ct: "", ctLabel: "", nfs: [norm(v)], emissao: "", cidade: "", ctrc: "" }));
+  }
+  return out;
+}
+async function readFatFile(file){
+  const buf = new Uint8Array(await file.arrayBuffer());
+  let wb;
+  if (/\.csv$/i.test(file.name) || /text/.test(file.type)){
+    let text;
+    try{ text = new TextDecoder("utf-8", { fatal: true }).decode(buf); }
+    catch(e){ text = new TextDecoder("windows-1252").decode(buf); }
+    wb = XLSX.read(text, { type: "string", raw: true });
+  } else {
+    wb = XLSX.read(buf, { type: "array" });
+  }
+  let rows = [];
+  wb.SheetNames.forEach(n => {
+    const aoa = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: "" });
+    rows = rows.concat(parseRows(aoa, file.name));
+  });
+  return rows;
+}
+
+/* ---------- PDFs ---------- */
+function parsePdf(file){
+  // Padrão do scanner: NF_469952.pdf (com canhoto) ou CTe_469952.pdf (só o CT-e). Nos dois, o número é da NF.
+  const base = file.name.replace(/\.pdf$/i, "");
+  const m = base.match(/(CTe|NFCe|NFe|NF|CT)[\s_\-]*((?:\d+[\s\-]*)+)/i);
+  let nums = [], semCanhoto = false;
+  if (m){ nums = m[2].split(/[\s\-]+/).filter(Boolean).map(n => String(parseInt(n, 10))); semCanhoto = /^ct/i.test(m[1]); }
+  else { const d = base.match(/\d{3,}/); if (d) nums = [String(parseInt(d[0], 10))]; }
+  return { file, name: file.name, nums, num: nums[0] || "", semCanhoto, ressalva: /ressalva/i.test(base) };
+}
+
+/* ---------- cruzamento ---------- */
+function compute(){
+  const byCt = new Map(), byNf = new Map();
+  st.rows.forEach(r => { r.pdfs = []; if (r.ct) (byCt.get(r.ct) || byCt.set(r.ct, []).get(r.ct)).push(r);
+    r.nfs.forEach(n => (byNf.get(n) || byNf.set(n, []).get(n)).push(r)); });
+  const orphans = [];
+  st.pdfs.forEach(p => {
+    let hits = [];
+    p.nums.forEach(n => (byNf.get(n) || []).forEach(r => hits.push(r)));
+    if (!hits.length) p.nums.forEach(n => (byCt.get(n) || []).forEach(r => hits.push(r)));
+    if (hits.length) hits.forEach(r => { if (!r.pdfs.includes(p)) r.pdfs.push(p); });
+    else orphans.push(p);
+  });
+  const fats = new Map();
+  st.rows.forEach(r => (fats.get(r.fatura) || fats.set(r.fatura, []).get(r.fatura)).push(r));
+  return { fats, orphans };
+}
+
+function statusTx(r){
+  if (!r.pdfs.length) return "Falta";
+  const so = r.pdfs.every(p => p.semCanhoto), res = r.pdfs.some(p => p.ressalva);
+  return (so ? "OK (só CT-e)" : "OK") + (res ? " c/ ressalva" : "");
+}
+
+/* ---------- interface ---------- */
+function el(tag, cls, text){ const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function render(){
+  const { fats, orphans } = compute();
+  const total = st.rows.length, ok = st.rows.filter(r => r.pdfs.length).length;
+  $("exBanner").hidden = !st.example;
+  const sm = $("summary"); sm.innerHTML = "";
+  [["Faturas", fats.size, ""], ["Canhotos OK", ok + " / " + total, "okk"], ["Faltando", total - ok, "pend"], ["Fora das faturas", orphans.length, "orf"]]
+    .forEach(([l, v, c]) => { const s = el("div", "stat " + c); s.append(el("b", "", v), el("span", "", l)); sm.append(s); });
+  sm.hidden = !total && !st.pdfs.length;
+
+  const box = $("fats"); box.innerHTML = "";
+  const onlyPend = $("onlyPend").checked;
+  [...fats.entries()].sort((a, b) => a[0].localeCompare(b[0], "pt-BR", { numeric: true })).forEach(([fat, rows]) => {
+    const got = rows.filter(r => r.pdfs.length).length, done = got === rows.length;
+    if (onlyPend && done) return;
+    const card = el("article", "fat");
+    const h = el("div", "fat-h"), l = el("div", "l");
+    const top = el("div", "row"); top.append(el("span", "fat-n", "Fatura " + fat));
+    top.append(el("span", "chip " + (done ? "ok" : "err"), done ? "Completa" : "Faltam " + (rows.length - got)));
+    const bar = el("div", "bar"); const fill = el("i"); fill.style.width = (rows.length ? got / rows.length * 100 : 0) + "%"; bar.append(fill);
+    l.append(top, el("span", "msg", got + " de " + rows.length + " canhotos digitalizados"), bar);
+    const acts = el("div", "row");
+    const pb = el("button", "btn small" + (done ? " primary" : ""), done ? "Baixar PDF da fatura" : "PDF da fatura (faltam " + (rows.length - got) + ")");
+    pb.type = "button"; pb.disabled = st.example || !got;
+    pb.onclick = () => savePdf(fat, rows, pb, done);
+    const zb = el("button", "btn small", "ZIP separado");
+    zb.type = "button"; zb.disabled = st.example || !got;
+    zb.onclick = () => saveZip(fat, rows, zb);
+    acts.append(pb, zb);
+    h.append(l, acts); card.append(h);
+
+    const wrap = el("div", "tbl-wrap"), t = el("table");
+    const hr = el("tr"); ["CT-e", "NF", "Emissão", "Canhoto", "Arquivo"].forEach(x => hr.append(el("th", "", x)));
+    const thead = el("thead"); thead.append(hr); t.append(thead);
+    const tb = el("tbody");
+    rows.forEach(r => {
+      if (onlyPend && r.pdfs.length) return;
+      const tr = el("tr", r.pdfs.length ? "" : "pend");
+      tr.append(el("td", "mono", r.ct || "–"), el("td", "mono", r.nfs.join(", ") || "–"), el("td", "mono", r.emissao || "–"));
+      const td = el("td");
+      td.append(el("span", "chip " + (r.pdfs.length ? "ok" : "err"), statusTx(r)));
+      tr.append(td, el("td", "file", r.pdfs.map(p => p.name).join(", ") || ""));
+      tb.append(tr);
+    });
+    t.append(tb); wrap.append(t); card.append(wrap); box.append(card);
+  });
+  if (onlyPend && !box.children.length && total) box.append(el("p", "msg ok", "Nada faltando: todas as faturas carregadas estão completas."));
+
+  $("orphPanel").hidden = !orphans.length;
+  const ol = $("orphList"); ol.innerHTML = "";
+  orphans.forEach(p => ol.append(el("li", "", p.name)));
+  $("xlsBtn").disabled = st.example || !total;
+}
+
+/* ---------- saídas ---------- */
+function saveBlob(blob, filename){
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a"); a.href = url; a.download = filename;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+function zipName(r, p, used){
+  const nf = r.nfs.length ? "NF_" + r.nfs.join("-") : "CTe_" + r.ct;
+  let base = nf + (p.ressalva ? "_RESSALVA" : ""), n = base, i = 2;
+  while (used.has(n)) n = base + "_" + i++;
+  used.add(n); return n + ".pdf";
+}
+async function saveZip(fat, rows, btn){
+  btn.disabled = true; setSave("Montando o ZIP da fatura " + fat + "…");
+  try{
+    const zip = new JSZip(), used = new Set();
+    for (const r of rows) for (const p of r.pdfs) zip.file(zipName(r, p, used), await p.file.arrayBuffer());
+    const pend = rows.filter(r => !r.pdfs.length);
+    if (pend.length) zip.file("FALTANDO.txt", "Canhotos que faltam na fatura " + fat + ":\r\n" +
+      pend.map(r => "CT-e " + (r.ct || "-") + "  NF " + (r.nfs.join(", ") || "-")).join("\r\n") + "\r\n");
+    const blob = await zip.generateAsync({ type: "blob" });
+    saveBlob(blob, "Fatura_" + fat + ".zip");
+    setSave("ZIP da fatura " + fat + " baixado.", "ok");
+  }catch(e){
+    setSave("Não consegui montar o ZIP. Tente de novo.", "err");
+  }finally{ btn.disabled = false; }
+}
+/* Um PDF só com todos os canhotos da fatura, na ordem da fatura do SSW. */
+async function savePdf(fat, rows, btn, done){
+  const falta = rows.filter(r => !r.pdfs.length);
+  if (!done && !confirm("Ainda faltam " + falta.length + " canhoto(s) nesta fatura. Gerar o PDF assim mesmo? O arquivo vai sair marcado como incompleto.")) return;
+  btn.disabled = true; setSave("Juntando os canhotos da fatura " + fat + "…");
+  try{
+    const out = await PDFLib.PDFDocument.create(), usados = new Set(), ruins = [];
+    for (const r of rows) for (const p of r.pdfs){
+      if (usados.has(p)) continue; usados.add(p);
+      try{
+        const src = await PDFLib.PDFDocument.load(await p.file.arrayBuffer(), { ignoreEncryption: true });
+        (await out.copyPages(src, src.getPageIndices())).forEach(pg => out.addPage(pg));
+      }catch(e){ ruins.push(p.name); }
+    }
+    if (!out.getPageCount()) throw new Error("vazio");
+    out.setTitle("Fatura " + fat);
+    const bytes = await out.save();
+    const nome = "Fatura " + fat + (done ? "" : " (incompleta)") + ".pdf";
+    saveBlob(new Blob([bytes], { type: "application/pdf" }), nome);
+    setSave(nome + " baixado com " + usados.size + " canhoto(s)." + (ruins.length ? " Não consegui abrir: " + ruins.join(", ") + "." : ""), ruins.length ? "warn" : "ok");
+  }catch(e){
+    setSave("Não consegui juntar os PDFs da fatura " + fat + ". Tente de novo.", "err");
+  }finally{ btn.disabled = false; }
+}
+function saveXls(){
+  const { orphans } = compute();
+  const data = [["Fatura", "CT-e", "NF", "Emissão", "Cidade", "Canhoto", "Arquivo"]];
+  st.rows.forEach(r => data.push([r.fatura, r.ct, r.nfs.join(", "), r.emissao, r.cidade,
+    r.pdfs.length ? statusTx(r) : "FALTA", r.pdfs.map(p => p.name).join(", ")]));
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(data);
+  ws["!cols"] = [{ wch: 10 }, { wch: 10 }, { wch: 14 }, { wch: 10 }, { wch: 18 }, { wch: 15 }, { wch: 34 }];
+  ws["!autofilter"] = { ref: "A1:G" + data.length };
+  XLSX.utils.book_append_sheet(wb, ws, "Conferência");
+  if (orphans.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["PDF fora das faturas"]].concat(orphans.map(p => [p.name]))), "Fora das faturas");
+  const out = XLSX.write(wb, { type: "array", bookType: "xlsx" });
+  const stamp = new Date().toLocaleDateString("pt-BR").replace(/\//g, "-");
+  try{
+    saveBlob(new Blob([out], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "Conferencia_canhotos_" + stamp + ".xlsx");
+    setSave("Relatório baixado.", "ok");
+  }catch(e){ setSave("Não consegui gerar o relatório.", "err"); }
+}
+function setSave(t, k){ const m = $("saveMsg"); m.textContent = t; m.className = "msg" + (k ? " " + k : ""); }
+function setLoad(t, k){ const m = $("loadMsg"); m.textContent = t; m.className = "msg" + (k ? " " + k : ""); }
+
+/* ---------- carregamento ---------- */
+function leaveExample(){ if (st.example){ st.example = false; st.rows = []; st.pdfs = []; st.fatFiles = []; } }
+async function addFats(files){
+  files = [...files].filter(f => /\.(csv|xlsx|xls)$/i.test(f.name));
+  if (!files.length) return;
+  leaveExample();
+  const errs = [];
+  for (const f of files){
+    if (st.fatFiles.includes(f.name)) continue;
+    try{
+      const rows = await readFatFile(f);
+      if (!rows.length) errs.push(f.name);
+      else { st.rows = st.rows.concat(rows); st.fatFiles.push(f.name); }
+    }catch(e){ errs.push(f.name); }
+  }
+  $("fatNames").textContent = st.fatFiles.join(", ");
+  setLoad(errs.length ? "Não encontrei CT-e ou NF em: " + errs.join(", ") + ". Confira se o arquivo tem a coluna NF." : "", errs.length ? "err" : "");
+  render();
+}
+/* PDFs de dentro de um ZIP baixado do Nextcloud (inclui subpastas). */
+async function pdfsFromZip(file){
+  const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  const out = [];
+  for (const entry of Object.values(zip.files)){
+    if (entry.dir || !/\.pdf$/i.test(entry.name)) continue;
+    const base = entry.name.split("/").pop();
+    if (base.startsWith(".")) continue;
+    out.push(new File([await entry.async("blob")], base, { type: "application/pdf" }));
+  }
+  return out;
+}
+async function addPdfs(files){
+  files = [...files];
+  const zips = files.filter(f => /\.zip$/i.test(f.name));
+  let pdfs = files.filter(f => /\.pdf$/i.test(f.name));
+  if (zips.length) setLoad("Abrindo o ZIP…");
+  for (const z of zips){
+    try{ pdfs = pdfs.concat(await pdfsFromZip(z)); }
+    catch(e){ setLoad("Não consegui abrir " + z.name + ". Baixe de novo do Nextcloud.", "err"); return; }
+  }
+  if (!pdfs.length){ setLoad("Nenhum PDF encontrado na seleção.", "warn"); return; }
+  leaveExample();
+  const have = new Set(st.pdfs.map(p => p.name));
+  pdfs.forEach(f => { if (!have.has(f.name)){ st.pdfs.push(parsePdf(f)); have.add(f.name); } });
+  $("pdfNames").textContent = st.pdfs.length + " PDF" + (st.pdfs.length === 1 ? "" : "s") + " carregado" + (st.pdfs.length === 1 ? "" : "s");
+  setLoad("");
+  render();
+}
+function wireDrop(zone, fn){
+  zone.addEventListener("dragover", e => { e.preventDefault(); zone.classList.add("over"); });
+  zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+  zone.addEventListener("drop", e => { e.preventDefault(); zone.classList.remove("over"); fn(e.dataTransfer.files); });
+}
+
+$("fatBtn").onclick = () => $("fatIn").click();
+$("dirBtn").onclick = () => $("dirIn").click();
+$("pdfBtn").onclick = () => $("pdfIn").click();
+$("fatIn").onchange = e => { addFats(e.target.files); e.target.value = ""; };
+$("dirIn").onchange = e => { addPdfs(e.target.files); e.target.value = ""; };
+$("pdfIn").onchange = e => { addPdfs(e.target.files); e.target.value = ""; };
+wireDrop($("dropFat"), addFats); wireDrop($("dropPdf"), addPdfs);
+$("onlyPend").onchange = render;
+$("xlsBtn").onclick = saveXls;
+$("clearBtn").onclick = () => { st.example = false; st.rows = []; st.pdfs = []; st.fatFiles = []; $("fatNames").textContent = ""; $("pdfNames").textContent = ""; setLoad(""); setSave(""); render(); };
+
+/* ---------- exemplo (números fictícios) ---------- */
+(function example(){
+  const mk = (ct, nf, em) => ({ fatura: "0001234", ct, ctLabel: "001 0000" + ct, nfs: [nf], emissao: em, cidade: "RIO DE JANEIRO", ctrc: "" });
+  st.rows = [mk("41210", "552301", "02/10/26"), mk("41211", "552302", "02/10/26"), mk("41212", "552305", "03/10/26"),
+    mk("41230", "552340", "06/10/26"), mk("41231", "552341", "06/10/26"),
+    { fatura: "0001241", ct: "41250", ctLabel: "", nfs: ["552390"], emissao: "08/10/26", cidade: "NITERÓI", ctrc: "" },
+    { fatura: "0001241", ct: "41251", ctLabel: "", nfs: ["552391"], emissao: "08/10/26", cidade: "NITERÓI", ctrc: "" }];
+  const f = n => ({ name: n });
+  st.pdfs = ["NF_552301.pdf", "CTe_552302.pdf", "NF_552305.pdf", "NF_552340_RESSALVA.pdf", "NF_552390.pdf", "NF_552391.pdf", "NF_552999.pdf"].map(n => parsePdf(f(n)));
+  render();
+})();
+})();
+</script>
+</body>
+</html>
