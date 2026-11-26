@@ -75,6 +75,23 @@ h1{font-size:1.45rem;font-weight:700;margin:0;letter-spacing:-.01em;text-wrap:ba
 .ed-chip[aria-pressed="true"]{background:var(--ed-ink);color:var(--ed-bg);border-color:var(--ed-ink)}
 .ed-row{display:flex;gap:8px;flex-wrap:wrap}
 .ed-row .ed-btn{flex:1 1 90px}
+/* Câmera dentro da página (Android): evita que o Chrome perca a foto ao voltar do app de câmera */
+.cam{position:fixed;inset:0;z-index:60;background:#000;color:#fff;display:flex;flex-direction:column;
+  padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+.cam-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px}
+.cam-top b{font-size:.95rem;font-weight:600;flex:1;text-align:center}
+.cam-top .ed-btn{min-width:96px}
+.cam .ed-btn{color:#fff;border-color:rgba(255,255,255,.35)}
+.cam-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+.cam-stage video{max-width:100%;max-height:100%;display:block}
+.cam-msg{position:absolute;left:16px;right:16px;bottom:12px;text-align:center;font-size:.88rem;background:rgba(0,0,0,.6);border-radius:8px;padding:6px 10px;margin:0}
+.cam-bot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px 18px}
+.cam-bot .side{flex:1;display:flex}
+.cam-bot .side.r{justify-content:flex-end}
+.cam-shot{appearance:none;width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:rgba(255,255,255,.85);cursor:pointer;flex-shrink:0}
+.cam-shot:active{transform:scale(.94)}
+.cam-shot:disabled{opacity:.4}
+.cam-shot:focus-visible{outline:3px solid #8fb0ff;outline-offset:3px}
 .shot .acts{position:absolute;right:4px;bottom:4px;display:flex;gap:4px}
 .shot .acts button{width:30px;height:30px;border-radius:6px;border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer;font-size:.9rem;line-height:1}
 .empty{border:1.5px dashed var(--line);border-radius:10px;padding:18px;color:var(--muted);font-size:.9rem;text-align:center}
@@ -112,6 +129,8 @@ input.num{font-family:var(--font-mono);font-size:1.25rem;font-weight:600}
 .saved-i:first-child{border-top:0}
 .saved-i .nm{font-family:var(--font-mono);overflow-wrap:anywhere;min-width:0}
 .saved-i .tm{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.saved-i .rt{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.saved-i .re{appearance:none;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:inherit;font-size:.8rem;font-weight:600;border-radius:8px;padding:5px 10px;min-height:32px;cursor:pointer}
 .foot{color:var(--muted);font-size:.8rem;margin:0}
 </style>
 </head>
@@ -196,6 +215,7 @@ input.num{font-family:var(--font-mono);font-size:1.25rem;font-weight:600}
 
   <section class="step" aria-labelledby="t4">
     <div class="step-h"><h2 class="step-t" id="t4">Salvos nesta sessão</h2></div>
+    <p class="msg">Se o envio para o Nextcloud der erro, toque em <b>Salvar de novo</b> no documento abaixo. Os PDFs ficam só na memória desta tela e somem ao fechar o app.</p>
     <div class="saved" id="saved"><p class="msg">Nenhum PDF salvo ainda.</p></div>
   </section>
 
@@ -220,6 +240,23 @@ input.num{font-family:var(--font-mono);font-size:1.25rem;font-weight:600}
   </div>
 </div>
 
+<div class="cam" id="cam" hidden role="dialog" aria-modal="true" aria-labelledby="camTitle">
+  <div class="cam-top">
+    <button class="ed-btn" id="camCancel" type="button">Cancelar</button>
+    <b id="camTitle">Foto da frente</b>
+    <button class="ed-btn" id="camTorch" type="button" aria-pressed="false" style="visibility:hidden">Flash</button>
+  </div>
+  <div class="cam-stage">
+    <video id="camVideo" playsinline muted autoplay></video>
+    <p class="cam-msg" id="camMsg">Abrindo a câmera…</p>
+  </div>
+  <div class="cam-bot">
+    <div class="side"><button class="ed-btn" id="camNative" type="button">Câmera do celular</button></div>
+    <button class="cam-shot" id="camShot" type="button" aria-label="Tirar foto" disabled></button>
+    <div class="side r"></div>
+  </div>
+</div>
+
 <script src="zxing.min.js"></script>
 <script src="jspdf.umd.min.js"></script>
 <script src="ocr/tesseract.min.js"></script>
@@ -232,7 +269,10 @@ async function saveFile(blob, fname){
   const file = new File([blob], fname, { type: "application/pdf" });
   if (navigator.canShare && navigator.share && navigator.canShare({ files: [file] })){
     try{ await navigator.share({ files: [file], title: fname }); return; }
-    catch(e){ if (e && e.name === "AbortError") throw { code: "declined" }; }
+    catch(e){
+      if (e && e.name === "AbortError") throw { code: "declined" };
+      if (e && e.name === "NotAllowedError") throw { code: "gesture" };
+    }
   }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a"); a.href = url; a.download = fname;
@@ -278,26 +318,72 @@ const fmtCnpj = c => c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$
 const fmtAamm = a => a.slice(2,4) + "/20" + a.slice(0,2);
 
 /* ---------- imagem ---------- */
-function loadImage(file){
+/* Fotos de celular Android podem ter 50 MP. Para não estourar a memória de aparelhos simples,
+   a foto é reduzida logo ao abrir (lado maior até 2600 px, o mesmo tamanho que a leitura usa), o que basta para ler e para o PDF. */
+const IMG_MAX = 2600;
+/* Toda foto fica com o mesmo tamanho (lado maior = IMG_MAX), venha de câmera de 2 ou de 50 MP:
+   assim a leitura se comporta igual em qualquer celular. */
+function shrinkTo(src, w, h){
+  const m = Math.max(w, h);
+  if (m === IMG_MAX) return src;
+  let c;
+  if (m > IMG_MAX) c = toCanvas(src, IMG_MAX, 0);
+  else {
+    const k = IMG_MAX / m; c = document.createElement("canvas");
+    c.width = Math.round(w * k); c.height = Math.round(h * k);
+    const g = c.getContext("2d");
+    if (g){ g.imageSmoothingQuality = "high"; g.drawImage(src, 0, 0, c.width, c.height); }
+  }
+  if (!c.width || !c.getContext("2d")) throw new Error("sem memória para a foto");
+  return c;
+}
+function loadImgTag(url){
   return new Promise((res, rej) => {
-    const url = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => res({ img, url });
-    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("img")); };
+    img.onload = () => res(img);
+    img.onerror = () => rej(new Error("o navegador não abriu a imagem"));
     img.src = url;
   });
+}
+async function loadImage(file){
+  const url = URL.createObjectURL(file);
+  let first = null;
+  try{
+    const img = await loadImgTag(url);
+    if (!img.naturalWidth) throw new Error("imagem vazia");
+    return { img: shrinkTo(img, img.naturalWidth, img.naturalHeight), url };
+  }catch(e){ first = e; }
+  if (window.createImageBitmap){
+    try{
+      const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+      const out = shrinkTo(bmp, bmp.width, bmp.height);
+      if (out !== bmp && bmp.close) bmp.close();
+      return { img: out, url };
+    }catch(e){}
+  }
+  URL.revokeObjectURL(url);
+  const mb = (file.size / 1048576).toFixed(1).replace(".", ",");
+  throw new Error((first && first.message || "erro") + "; tipo " + (file.type || "desconhecido") + ", " + mb + " MB");
 }
 function toCanvas(src, maxSide, rot){
   rot = rot || 0;
   const sw = src.width, sh = src.height;
   const k = Math.min(1, maxSide / Math.max(sw, sh));
   const w = Math.round(sw * k), h = Math.round(sh * k);
+  /* Reduz em etapas de metade: reduzir muito de uma vez gera serrilhado e atrapalha a leitura
+     do código de barras quando a foto é grande (celulares de 12 a 50 MP). */
+  let cur = src, cw = sw, ch = sh;
+  while (cw / 2 >= w && ch / 2 >= h){
+    const t = document.createElement("canvas"); t.width = Math.round(cw / 2); t.height = Math.round(ch / 2);
+    const tg = t.getContext("2d"); tg.imageSmoothingQuality = "high"; tg.drawImage(cur, 0, 0, t.width, t.height);
+    cur = t; cw = t.width; ch = t.height;
+  }
   const c = document.createElement("canvas");
   const swap = rot % 180 !== 0;
   c.width = swap ? h : w; c.height = swap ? w : h;
-  const g = c.getContext("2d");
+  const g = c.getContext("2d"); g.imageSmoothingQuality = "high";
   g.translate(c.width / 2, c.height / 2); g.rotate(rot * Math.PI / 180);
-  g.drawImage(src, -w / 2, -h / 2, w, h);
+  g.drawImage(cur, -w / 2, -h / 2, w, h);
   return c;
 }
 function cropCanvas(src, y0, y1, maxSide){
@@ -747,13 +833,22 @@ async function addFiles(files, lado){
   if (!files || !files.length) return;
   lado = lado || "frente";
   if (st.example) resetDoc();
+  let added = 0, loadErr = "";
+  setStatus("busy", "Abrindo a foto"); setMsg("readMsg", "Abrindo a foto…");
   for (const f of files){
     try{
+      await tick();
       const { img, url } = await loadImage(f);
       const ph = { img, url, file: f, rot: 0, lado, crop: FULL(), filter: defFilter, thumb: "" };
       ph.thumb = renderPhoto(ph, 360).toDataURL("image/jpeg", .7);
-      st.photos.push(ph);
-    }catch(e){ setMsg("readMsg", "Não consegui abrir uma das imagens. Tente outra foto.", "err"); }
+      st.photos.push(ph); added++;
+    }catch(e){ loadErr = (e && e.message) || String(e); }
+  }
+  if (!added){
+    renderShots();
+    setStatus("warn", "Foto não abriu");
+    setMsg("readMsg", "Não consegui abrir a foto. Tente de novo; se repetir, tire a foto pela câmera do celular e use \"Frente da galeria\". (Detalhe: " + loadErr + ")", "err");
+    refreshSave(); return;
   }
   const fresh = st.photos[st.photos.length - 1];
   const autoOpen = () => { if (files.length === 1 && fresh && $("autoEdit").checked) openEditor(fresh); };
@@ -948,14 +1043,21 @@ $("edDel").onclick = () => {
     renderShots(); if (!st.photos.length) resetDoc(); refreshSave();
   }
 };
-document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("ed").hidden) closeEditor(); });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (!$("cam").hidden) camClose(); else if (!$("ed").hidden) closeEditor();
+});
 
 /* ---------- PDF ---------- */
 async function savePdf(){
   const name = $("fname").value.trim().replace(/[\\/:*?"<>|]+/g, "-");
   const fname = /\.pdf$/i.test(name) ? name : name + ".pdf";
-  const btn = $("saveBtn"); btn.disabled = true; setMsg("saveMsg", "Gerando PDF…");
+  const btn = $("saveBtn"); btn.disabled = true;
+  const sig = fname + "|" + JSON.stringify(st.photos.map(p => [p.url, p.rot, p.crop, p.filter, p.lado]));
+  let blob = st.ready && st.ready.sig === sig ? st.ready.blob : null;
   try{
+    if (!blob){
+    setMsg("saveMsg", "Gerando PDF…");
     const { jsPDF } = window.jspdf;
     let pdf = null;
     const ordered = st.photos.filter(p => p.lado === "frente").concat(st.photos.filter(p => p.lado === "verso"));
@@ -971,21 +1073,31 @@ async function savePdf(){
       await tick();
     }
     pdf.setProperties({ title: fname.replace(/\.pdf$/i, ""), subject: "" });
-    const blob = pdf.output("blob");
+    blob = pdf.output("blob");
+    st.ready = { sig, blob };
+    }
     await saveFile(blob, fname);
+    st.ready = null;
     const n = ($("numero").value || "").replace(/[^\d-]/g, "");
     st.saved.unshift({ name: fname, tipo: $("tipo").value, numero: n, pages: st.photos.length,
-      versos: st.photos.filter(p => p.lado === "verso").length, at: new Date() });
+      versos: st.photos.filter(p => p.lado === "verso").length, at: new Date(), blob });
+    st.saved.slice(15).forEach(s => { s.blob = null; });
     renderSaved();
     nextDoc();
     setStatus("ok", "Salvo");
-    setMsg("saveMsg", "Salvo: " + fname + ". Pronto para o próximo documento.");
+    setMsg("saveMsg", "Enviado: " + fname + ". Se o Nextcloud mostrar erro, use Salvar de novo na lista de salvos.");
   }catch(e){
     const c = e && e.code;
+    if (c === "gesture"){ setMsg("saveMsg", "PDF pronto. Toque em Salvar PDF mais uma vez para escolher o Nextcloud.", "warn"); return; }
     setMsg("saveMsg", c === "declined" ? "Salvamento cancelado." :
       c === "rate_limited" ? "Já existe uma janela de salvar aberta. Feche-a e tente de novo." :
       "Não consegui salvar o PDF. Tente de novo.", c === "declined" ? "" : "err");
-  }finally{ btn.disabled = false; refreshSave(); }
+  }finally{
+    btn.disabled = false;
+    const m = $("saveMsg"), keep = [m.textContent, m.className];
+    refreshSave();
+    if (keep[0] && !m.textContent){ m.textContent = keep[0]; m.className = keep[1]; }
+  }
 }
 function renderSaved(){
   const box = $("saved"); box.innerHTML = "";
@@ -993,19 +1105,105 @@ function renderSaved(){
   st.saved.forEach(s => {
     const r = document.createElement("div"); r.className = "saved-i";
     const a = document.createElement("span"); a.className = "nm"; a.textContent = s.name + " · " + s.pages + " pág." + (s.versos ? " (com verso)" : "");
+    const rt = document.createElement("span"); rt.className = "rt";
     const b = document.createElement("span"); b.className = "tm"; b.textContent = s.at.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-    r.append(a, b); box.append(r);
+    rt.append(b);
+    if (s.blob){
+      const re = document.createElement("button"); re.type = "button"; re.className = "re"; re.textContent = "Salvar de novo";
+      re.onclick = async () => {
+        re.disabled = true;
+        try{ await saveFile(s.blob, s.name); setMsg("saveMsg", "Enviado de novo: " + s.name + "."); }
+        catch(e){ setMsg("saveMsg", e && e.code === "declined" ? "Salvamento cancelado." : "Não consegui abrir o menu de salvar. Tente de novo.", e && e.code === "declined" ? "" : "err"); }
+        finally{ re.disabled = false; }
+      };
+      rt.append(re);
+    }
+    r.append(a, rt); box.append(r);
   });
 }
 function nextDoc(){
+  st.ready = null;
   st.photos.forEach(ph => URL.revokeObjectURL(ph.url));
   st.photos = []; $("ressalva").checked = false; renderShots(); resetDoc(); setMsg("saveMsg", ""); refreshSave();
 }
 
 /* ---------- eventos ---------- */
-$("camBtn").onclick = () => $("camIn").click();
+/* ---------- câmera dentro da página ---------- */
+/* No Android a câmera abre dentro da página: o Chrome de celulares simples às vezes perde a foto
+   ao voltar do app de câmera. A foto fica só na memória desta tela, nunca vai para a galeria.
+   No iPhone continua a câmera do sistema, que já funciona bem e também não salva na galeria. */
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+const camOk = () => IS_ANDROID && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+const cam = { stream: null, lado: "frente", torch: false, busy: false };
+function camMsg(t){ const m = $("camMsg"); m.textContent = t || ""; m.hidden = !t; }
+function camStop(){
+  if (cam.stream) cam.stream.getTracks().forEach(tr => tr.stop());
+  cam.stream = null; $("camVideo").srcObject = null;
+}
+function camClose(){ camStop(); $("cam").hidden = true; document.body.style.overflow = ""; }
+async function camOpen(lado){
+  cam.lado = lado; cam.torch = false;
+  $("camTitle").textContent = lado === "verso" ? "Foto do verso" : "Foto da frente";
+  $("camTorch").style.visibility = "hidden"; $("camTorch").setAttribute("aria-pressed", "false");
+  $("camShot").disabled = true; camMsg("Abrindo a câmera…");
+  $("cam").hidden = false; document.body.style.overflow = "hidden";
+  const tries = [
+    { video: { facingMode: { ideal: "environment" }, width: { ideal: 4096 }, height: { ideal: 3072 } }, audio: false },
+    { video: { facingMode: { ideal: "environment" } }, audio: false },
+    { video: true, audio: false }
+  ];
+  let err = null;
+  for (const c of tries){
+    try{ cam.stream = await navigator.mediaDevices.getUserMedia(c); break; }
+    catch(e){ err = e; if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) break; }
+  }
+  if ($("cam").hidden){ camStop(); return; }
+  if (!cam.stream){
+    camMsg(err && err.name === "NotAllowedError"
+      ? "A câmera foi bloqueada. Toque no cadeado ao lado do endereço e permita a Câmera, ou use \"Câmera do celular\"."
+      : "Não consegui abrir a câmera aqui. Use \"Câmera do celular\" ou \"Frente da galeria\".");
+    return;
+  }
+  const v = $("camVideo"); v.srcObject = cam.stream;
+  try{ await v.play(); }catch(e){}
+  const track = cam.stream.getVideoTracks()[0];
+  try{ const cap = track.getCapabilities ? track.getCapabilities() : {}; if (cap.torch) $("camTorch").style.visibility = "visible"; }catch(e){}
+  $("camShot").disabled = false;
+  camMsg("Enquadre o documento inteiro, reto e sem reflexo.");
+}
+async function camCapture(){
+  if (cam.busy || !cam.stream) return;
+  cam.busy = true; $("camShot").disabled = true; camMsg("Capturando…");
+  const track = cam.stream.getVideoTracks()[0], v = $("camVideo");
+  let blob = null;
+  /* Foto em resolução cheia quando o navegador permite; senão, o quadro do vídeo. */
+  if (window.ImageCapture){
+    try{ blob = await new ImageCapture(track).takePhoto(); }catch(e){ blob = null; }
+  }
+  if (!blob || !blob.size){
+    const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext("2d").drawImage(v, 0, 0);
+    blob = await new Promise(r => c.toBlob(r, "image/jpeg", .92));
+  }
+  cam.busy = false;
+  if (!blob || !blob.size){ $("camShot").disabled = false; camMsg("Não consegui capturar. Tente de novo."); return; }
+  const lado = cam.lado;
+  camClose();
+  addFiles([new File([blob], "foto.jpg", { type: blob.type || "image/jpeg" })], lado);
+}
+$("camShot").onclick = camCapture;
+$("camCancel").onclick = camClose;
+$("camNative").onclick = () => { const lado = cam.lado; camClose(); $(lado === "verso" ? "versoIn" : "camIn").click(); };
+$("camTorch").onclick = async () => {
+  if (!cam.stream) return;
+  cam.torch = !cam.torch;
+  try{ await cam.stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: cam.torch }] }); }catch(e){ cam.torch = false; }
+  $("camTorch").setAttribute("aria-pressed", String(cam.torch));
+};
+document.addEventListener("visibilitychange", () => { if (document.hidden && !$("cam").hidden) camClose(); });
+$("camBtn").onclick = () => camOk() ? camOpen("frente") : $("camIn").click();
 $("galBtn").onclick = () => $("galIn").click();
-$("versoBtn").onclick = () => $("versoIn").click();
+$("versoBtn").onclick = () => camOk() ? camOpen("verso") : $("versoIn").click();
 $("galVersoBtn").onclick = () => $("galVersoIn").click();
 $("camIn").onchange = e => { addFiles([...e.target.files], "frente"); e.target.value = ""; };
 $("galIn").onchange = e => { addFiles([...e.target.files], "frente"); e.target.value = ""; };
