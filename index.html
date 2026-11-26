@@ -75,6 +75,7 @@ h1{font-size:1.45rem;font-weight:700;margin:0;letter-spacing:-.01em;text-wrap:ba
 .ed-chip[aria-pressed="true"]{background:var(--ed-ink);color:var(--ed-bg);border-color:var(--ed-ink)}
 .ed-row{display:flex;gap:8px;flex-wrap:wrap}
 .ed-row .ed-btn{flex:1 1 90px}
+.ed-row .ed-btn.ico{flex:0 0 56px;font-size:1.35rem;line-height:1;padding:6px 0}
 /* Câmera dentro da página (Android): evita que o Chrome perca a foto ao voltar do app de câmera */
 .cam{position:fixed;inset:0;z-index:60;background:#000;color:#fff;display:flex;flex-direction:column;
   padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -229,11 +230,12 @@ input.num{font-family:var(--font-mono);font-size:1.25rem;font-weight:600}
     <button class="ed-btn go" id="edOk" type="button">Pronto</button>
   </div>
   <div class="ed-stage" id="edStage"><canvas id="edCv" aria-label="Arraste os cantos para cortar"></canvas></div>
-  <p class="ed-hint">Arraste os cantos para cortar. Arraste o meio para mover o corte.</p>
+  <p class="ed-hint">Arraste cada canto até a ponta do documento: se ele estiver torto, a foto é endireitada. Arraste o meio para mover.</p>
   <div class="ed-bot">
     <div class="ed-filters" id="edFilters" role="group" aria-label="Filtro"></div>
     <div class="ed-row">
-      <button class="ed-btn" id="edRot" type="button">Girar</button>
+      <button class="ed-btn ico" id="edRotL" type="button" aria-label="Girar para a esquerda" title="Girar para a esquerda">↺</button>
+      <button class="ed-btn ico" id="edRot" type="button" aria-label="Girar para a direita" title="Girar para a direita">↻</button>
       <button class="ed-btn" id="edFull" type="button">Foto inteira</button>
       <button class="ed-btn del" id="edDel" type="button">Excluir foto</button>
     </div>
@@ -265,20 +267,29 @@ input.num{font-family:var(--font-mono);font-size:1.25rem;font-weight:600}
 const $ = id => document.getElementById(id);
 const MODELOS = {"55":"NFe","57":"CTe","58":"MDFe","65":"NFCe","67":"CTe"};
 const st = { photos: [], key: null, numero: "", tipo: "CTe", nameEdited: false, reading: false, saved: [], example: true };
+/* Devolve "share" quando abriu o menu de enviar, ou "download" quando o PDF foi baixado. */
+let shareWhy = "";
 async function saveFile(blob, fname){
   const file = new File([blob], fname, { type: "application/pdf" });
-  if (navigator.canShare && navigator.share && navigator.canShare({ files: [file] })){
-    try{ await navigator.share({ files: [file], title: fname }); return; }
+  shareWhy = "";
+  let can = false;
+  try{ can = !!(navigator.canShare && navigator.share && navigator.canShare({ files: [file] })); }catch(e){ shareWhy = "canShare: " + (e && e.name); }
+  if (can){
+    try{ await navigator.share({ files: [file], title: fname }); return "share"; }
     catch(e){
       if (e && e.name === "AbortError") throw { code: "declined" };
       if (e && e.name === "NotAllowedError") throw { code: "gesture" };
+      shareWhy = (e && (e.name + " " + (e.message || ""))).trim();
     }
-  }
+  } else if (!shareWhy) shareWhy = navigator.share ? "o navegador não aceita enviar PDF" : "o navegador não tem menu de enviar";
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a"); a.href = url; a.download = fname;
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
+  return "download";
 }
+const isMobile = () => /Android|iPhone|iPad/i.test(navigator.userAgent);
+const downMsg = fname => "O menu de enviar não abriu, então o PDF " + fname + " foi baixado na pasta Downloads do celular. Envie de lá para o Nextcloud ou toque em Salvar de novo. (Detalhe: " + (shareWhy || "sem detalhe") + ")";
 
 /* ---------- chave de acesso ---------- */
 function dvOk(k){
@@ -857,7 +868,7 @@ async function addFiles(files, lado){
   if (st.key) { refreshSave(); return; }
   const fronts = st.photos.filter(x => x.lado === "frente");
   const res = await readPhotos(fronts.map(ph => ph.img));
-  const cropped = ph => ph.crop && (ph.crop.x0 > 0 || ph.crop.y0 > 0 || ph.crop.x1 < 1 || ph.crop.y1 < 1);
+  const cropped = ph => !isFull(ph.crop);
   if ((!res || !res.nums.length) && fronts.some(cropped) && !$("numero").value)
     await readPhotos(fronts.filter(cropped).map(ph => renderPhoto({ ...ph, filter: "original" }, 2600)));
 }
@@ -906,13 +917,63 @@ function applyFilter(c, f){
   g.putImageData(d, 0, 0);
   return c;
 }
-const FULL = () => ({ x0: 0, y0: 0, x1: 1, y1: 1 });
-function rotCrop(k){ return { x0: 1 - k.y1, x1: 1 - k.y0, y0: k.x0, y1: k.x1 }; }
-function rotatePh(ph){ ph.rot = (ph.rot + 90) % 360; ph.crop = rotCrop(ph.crop); ph.thumb = renderPhoto(ph, 360).toDataURL("image/jpeg", .7); }
+/* O corte é um quadrilátero livre: 4 cantos [x, y] de 0 a 1, na ordem
+   superior esquerdo, superior direito, inferior direito, inferior esquerdo.
+   Quando os cantos não formam um retângulo, a foto é endireitada (correção de perspectiva). */
+const FULL = () => [[0, 0], [1, 0], [1, 1], [0, 1]];
+const isRect = q => q[0][1] === q[1][1] && q[2][1] === q[3][1] && q[0][0] === q[3][0] && q[1][0] === q[2][0];
+const isFull = q => !q || (isRect(q) && q[0][0] === 0 && q[0][1] === 0 && q[2][0] === 1 && q[2][1] === 1);
+function rotCrop(q){ const f = ([x, y]) => [1 - y, x]; return [f(q[3]), f(q[0]), f(q[1]), f(q[2])]; }
+function rotCropL(q){ const f = ([x, y]) => [y, 1 - x]; return [f(q[1]), f(q[2]), f(q[3]), f(q[0])]; }
+function rotatePh(ph){ ph.rot = (ph.rot + 90) % 360; ph.crop = rotCrop(ph.crop || FULL()); ph.thumb = renderPhoto(ph, 360).toDataURL("image/jpeg", .7); }
+/* Homografia do quadrado unitário para o quadrilátero (Heckbert). */
+function sq2quad(p){
+  const [x0, y0] = p[0], [x1, y1] = p[1], [x2, y2] = p[2], [x3, y3] = p[3];
+  const dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2, sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3;
+  let g = 0, h = 0;
+  if (Math.abs(sx) > 1e-9 || Math.abs(sy) > 1e-9){
+    const den = dx1 * dy2 - dx2 * dy1 || 1e-9;
+    g = (sx * dy2 - dx2 * sy) / den; h = (dx1 * sy - sx * dy1) / den;
+  }
+  return { a: x1 - x0 + g * x1, b: x3 - x0 + h * x3, c: x0, d: y1 - y0 + g * y1, e: y3 - y0 + h * y3, f: y0, g, h };
+}
+function warpQuad(src, P, ow, oh){
+  const sw = src.width, sh = src.height;
+  const sd = src.getContext("2d").getImageData(0, 0, sw, sh).data;
+  const out = document.createElement("canvas"); out.width = ow; out.height = oh;
+  const og = out.getContext("2d"), od = og.createImageData(ow, oh), o = od.data;
+  const H = sq2quad(P);
+  for (let y = 0; y < oh; y++){
+    const v = (y + .5) / oh;
+    for (let x = 0; x < ow; x++){
+      const u = (x + .5) / ow, den = H.g * u + H.h * v + 1;
+      let fx = (H.a * u + H.b * v + H.c) / den - .5, fy = (H.d * u + H.e * v + H.f) / den - .5;
+      fx = Math.max(0, Math.min(sw - 1.001, fx)); fy = Math.max(0, Math.min(sh - 1.001, fy));
+      const ix = fx | 0, iy = fy | 0, ax = fx - ix, ay = fy - iy;
+      const i00 = (iy * sw + ix) * 4, i10 = i00 + 4, i01 = i00 + sw * 4, i11 = i01 + 4, j = (y * ow + x) * 4;
+      for (let c = 0; c < 3; c++){
+        const top = sd[i00 + c] + (sd[i10 + c] - sd[i00 + c]) * ax, bot = sd[i01 + c] + (sd[i11 + c] - sd[i01 + c]) * ax;
+        o[j + c] = top + (bot - top) * ay;
+      }
+      o[j + 3] = 255;
+    }
+  }
+  og.putImageData(od, 0, 0);
+  return out;
+}
 function renderPhoto(ph, maxSide){
-  const k0 = ph.crop || FULL();
+  const q = ph.crop || FULL();
   const swap = ph.rot % 180 !== 0;
   const rw = swap ? ph.img.height : ph.img.width, rh = swap ? ph.img.width : ph.img.height;
+  if (!isRect(q)){
+    const P = q.map(([x, y]) => [x * rw, y * rh]), dd = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const W = Math.max(dd(P[0], P[1]), dd(P[3], P[2])), Hh = Math.max(dd(P[0], P[3]), dd(P[1], P[2]));
+    const kk = Math.min(1, maxSide / Math.max(W, Hh, 1));
+    const fullQ = toCanvas(ph.img, Math.max(rw, rh) * kk, ph.rot), s = fullQ.width / rw;
+    const out = warpQuad(fullQ, P.map(([x, y]) => [x * s, y * s]), Math.max(1, Math.round(W * s)), Math.max(1, Math.round(Hh * s)));
+    return applyFilter(out, ph.filter);
+  }
+  const k0 = { x0: q[0][0], y0: q[0][1], x1: q[2][0], y1: q[2][1] };
   const cw = (k0.x1 - k0.x0) * rw, chh = (k0.y1 - k0.y0) * rh;
   const k = Math.min(1, maxSide / Math.max(cw, chh));
   const full = toCanvas(ph.img, Math.max(rw, rh) * k, ph.rot);
@@ -949,59 +1010,63 @@ function edLayout(){
   edDraw();
 }
 function edDraw(){
-  const cv = $("edCv"), g = cv.getContext("2d"), { iw, ih, dpr } = ed.box, k = ed.crop;
+  const cv = $("edCv"), g = cv.getContext("2d"), { iw, ih, dpr } = ed.box;
+  const P = ed.crop.map(([x, y]) => [ED_M + x * iw, ED_M + y * ih]);
+  const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  const line = (a, b) => { g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); };
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, iw + 2 * ED_M, ih + 2 * ED_M);
   g.drawImage(ed.view, ED_M, ED_M, iw, ih);
-  const x0 = ED_M + k.x0 * iw, y0 = ED_M + k.y0 * ih, x1 = ED_M + k.x1 * iw, y1 = ED_M + k.y1 * ih;
-  g.fillStyle = "rgba(0,0,0,.55)";
-  g.fillRect(ED_M, ED_M, iw, y0 - ED_M); g.fillRect(ED_M, y1, iw, ED_M + ih - y1);
-  g.fillRect(ED_M, y0, x0 - ED_M, y1 - y0); g.fillRect(x1, y0, ED_M + iw - x1, y1 - y0);
-  g.strokeStyle = "#FFFFFF"; g.lineWidth = 2; g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+  g.beginPath(); g.rect(ED_M, ED_M, iw, ih);
+  g.moveTo(P[0][0], P[0][1]); for (let i = 1; i < 4; i++) g.lineTo(P[i][0], P[i][1]); g.closePath();
+  g.fillStyle = "rgba(0,0,0,.55)"; g.fill("evenodd");
   g.strokeStyle = "rgba(255,255,255,.35)"; g.lineWidth = 1;
-  for (const t of [1/3, 2/3]){
-    g.beginPath(); g.moveTo(x0 + (x1 - x0) * t, y0); g.lineTo(x0 + (x1 - x0) * t, y1); g.stroke();
-    g.beginPath(); g.moveTo(x0, y0 + (y1 - y0) * t); g.lineTo(x1, y0 + (y1 - y0) * t); g.stroke();
-  }
-  for (const [x, y] of [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]){
-    g.beginPath(); g.arc(x, y, 10, 0, Math.PI * 2); g.fillStyle = "#FFFFFF"; g.fill();
+  for (const t of [1/3, 2/3]){ line(lerp(P[0], P[1], t), lerp(P[3], P[2], t)); line(lerp(P[0], P[3], t), lerp(P[1], P[2], t)); }
+  g.strokeStyle = "#FFFFFF"; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(P[0][0], P[0][1]); for (let i = 1; i < 4; i++) g.lineTo(P[i][0], P[i][1]); g.closePath(); g.stroke();
+  P.forEach(([x, y], i) => {
+    g.beginPath(); g.arc(x, y, ed.drag && ed.drag.mode === i ? 14 : 11, 0, Math.PI * 2); g.fillStyle = "#FFFFFF"; g.fill();
     g.lineWidth = 3; g.strokeStyle = "#2447A3"; g.stroke();
+  });
+}
+function edInside(p, q){
+  let inside = false;
+  for (let i = 0, j = 3; i < 4; j = i++){
+    const [xi, yi] = q[i], [xj, yj] = q[j];
+    if ((yi > p.y) !== (yj > p.y) && p.x < (xj - xi) * (p.y - yi) / (yj - yi) + xi) inside = !inside;
   }
+  return inside;
 }
 function edPos(e){
   const r = $("edCv").getBoundingClientRect();
   return { x: (e.clientX - r.left - ED_M) / ed.box.iw, y: (e.clientY - r.top - ED_M) / ed.box.ih };
 }
 function edDown(e){
-  const p = edPos(e), k = ed.crop, tx = 30 / ed.box.iw, ty = 30 / ed.box.ih;
-  const near = (a, b, t) => Math.abs(a - b) <= t;
-  let mode = null;
-  if (near(p.x, k.x0, tx) && near(p.y, k.y0, ty)) mode = "tl";
-  else if (near(p.x, k.x1, tx) && near(p.y, k.y0, ty)) mode = "tr";
-  else if (near(p.x, k.x0, tx) && near(p.y, k.y1, ty)) mode = "bl";
-  else if (near(p.x, k.x1, tx) && near(p.y, k.y1, ty)) mode = "br";
-  else if (p.x > k.x0 && p.x < k.x1 && p.y > k.y0 && p.y < k.y1) mode = "move";
-  if (!mode) return;
+  const p = edPos(e), q = ed.crop, { iw, ih } = ed.box;
+  let mode = null, best = 34;
+  q.forEach(([x, y], i) => { const dpx = Math.hypot((x - p.x) * iw, (y - p.y) * ih); if (dpx <= best){ best = dpx; mode = i; } });
+  if (mode === null && edInside(p, q)) mode = "move";
+  if (mode === null) return;
   e.preventDefault();
-  ed.drag = { mode, p, k: { ...k } };
+  ed.drag = { mode, p, q: q.map(c => c.slice()) };
   try{ $("edCv").setPointerCapture(e.pointerId); }catch(err){}
+  edDraw();
 }
 function edMove(e){
   if (!ed.drag) return;
   e.preventDefault();
-  const p = edPos(e), d = ed.drag, k = { ...d.k }, mn = .08, cl = v => Math.max(0, Math.min(1, v));
-  const dx = p.x - d.p.x, dy = p.y - d.p.y;
+  const p = edPos(e), d = ed.drag, cl = v => Math.max(0, Math.min(1, v));
+  const q = d.q.map(c => c.slice());
   if (d.mode === "move"){
-    const w = k.x1 - k.x0, h = k.y1 - k.y0;
-    k.x0 = Math.max(0, Math.min(1 - w, k.x0 + dx)); k.y0 = Math.max(0, Math.min(1 - h, k.y0 + dy));
-    k.x1 = k.x0 + w; k.y1 = k.y0 + h;
-  } else {
-    if (d.mode[1] === "l") k.x0 = Math.min(cl(p.x), k.x1 - mn); else k.x1 = Math.max(cl(p.x), k.x0 + mn);
-    if (d.mode[0] === "t") k.y0 = Math.min(cl(p.y), k.y1 - mn); else k.y1 = Math.max(cl(p.y), k.y0 + mn);
-  }
-  ed.crop = k; edDraw();
+    let dx = p.x - d.p.x, dy = p.y - d.p.y;
+    const xs = q.map(c => c[0]), ys = q.map(c => c[1]);
+    dx = Math.max(-Math.min(...xs), Math.min(1 - Math.max(...xs), dx));
+    dy = Math.max(-Math.min(...ys), Math.min(1 - Math.max(...ys), dy));
+    q.forEach(c => { c[0] += dx; c[1] += dy; });
+  } else q[d.mode] = [cl(p.x), cl(p.y)];
+  ed.crop = q; edDraw();
 }
-function edUp(){ ed.drag = null; }
+function edUp(){ ed.drag = null; if (ed.box) edDraw(); }
 function edFilters(){
   const box = $("edFilters"); box.innerHTML = "";
   FILTERS.forEach(([v, l]) => {
@@ -1012,7 +1077,7 @@ function edFilters(){
   });
 }
 function openEditor(ph){
-  ed.ph = ph; ed.rot = ph.rot; ed.crop = { ...(ph.crop || FULL()) }; ed.filter = ph.filter;
+  ed.ph = ph; ed.rot = ph.rot; ed.crop = (ph.crop || FULL()).map(c => c.slice()); ed.filter = ph.filter;
   $("edTitle").textContent = "Ajustar " + (ph.lado === "verso" ? "verso" : "frente");
   $("ed").hidden = false; document.body.style.overflow = "hidden";
   edFilters();
@@ -1026,6 +1091,7 @@ $("edCv").addEventListener("pointercancel", edUp);
 window.addEventListener("resize", () => { if (ed.ph && ed.base) edLayout(); });
 $("edCancel").onclick = closeEditor;
 $("edRot").onclick = () => { ed.rot = (ed.rot + 90) % 360; ed.crop = rotCrop(ed.crop); edBuild(); };
+$("edRotL").onclick = () => { ed.rot = (ed.rot + 270) % 360; ed.crop = rotCropL(ed.crop); edBuild(); };
 $("edFull").onclick = () => { ed.crop = FULL(); edDraw(); };
 $("edOk").onclick = () => {
   const ph = ed.ph; if (!ph) return closeEditor();
@@ -1076,7 +1142,7 @@ async function savePdf(){
     blob = pdf.output("blob");
     st.ready = { sig, blob };
     }
-    await saveFile(blob, fname);
+    const how = await saveFile(blob, fname);
     st.ready = null;
     const n = ($("numero").value || "").replace(/[^\d-]/g, "");
     st.saved.unshift({ name: fname, tipo: $("tipo").value, numero: n, pages: st.photos.length,
@@ -1085,7 +1151,8 @@ async function savePdf(){
     renderSaved();
     nextDoc();
     setStatus("ok", "Salvo");
-    setMsg("saveMsg", "Enviado: " + fname + ". Se o Nextcloud mostrar erro, use Salvar de novo na lista de salvos.");
+    if (how === "download" && isMobile()) setMsg("saveMsg", downMsg(fname), "warn");
+    else setMsg("saveMsg", (how === "download" ? "Baixado: " : "Enviado: ") + fname + ". Se o Nextcloud mostrar erro, use Salvar de novo na lista de salvos.");
   }catch(e){
     const c = e && e.code;
     if (c === "gesture"){ setMsg("saveMsg", "PDF pronto. Toque em Salvar PDF mais uma vez para escolher o Nextcloud.", "warn"); return; }
@@ -1112,7 +1179,11 @@ function renderSaved(){
       const re = document.createElement("button"); re.type = "button"; re.className = "re"; re.textContent = "Salvar de novo";
       re.onclick = async () => {
         re.disabled = true;
-        try{ await saveFile(s.blob, s.name); setMsg("saveMsg", "Enviado de novo: " + s.name + "."); }
+        try{
+          const how = await saveFile(s.blob, s.name);
+          if (how === "download" && isMobile()) setMsg("saveMsg", downMsg(s.name), "warn");
+          else setMsg("saveMsg", "Enviado de novo: " + s.name + ".");
+        }
         catch(e){ setMsg("saveMsg", e && e.code === "declined" ? "Salvamento cancelado." : "Não consegui abrir o menu de salvar. Tente de novo.", e && e.code === "declined" ? "" : "err"); }
         finally{ re.disabled = false; }
       };
