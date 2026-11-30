@@ -71,6 +71,11 @@ h1{font-size:1.45rem;font-weight:700;margin:0;letter-spacing:-.01em;text-wrap:ba
 .ed-hint{font-size:.8rem;color:var(--ed-muted);text-align:center;margin:0}
 .ed-bot{display:flex;flex-direction:column;gap:10px;padding:8px 12px 14px}
 .ed-filters{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
+.ed-bright{display:flex;align-items:center;gap:8px;color:#fff;font-size:.88rem}
+.ed-bright label{min-width:44px}
+.ed-bright input{flex:1;min-width:0;accent-color:#8fb0ff;height:28px}
+.ed-bright output{min-width:34px;text-align:right;font-variant-numeric:tabular-nums}
+.ed-bright .ed-btn.sm{flex:0 0 36px;min-height:32px;padding:0;font-size:1.1rem}
 .ed-chip{appearance:none;border:1px solid var(--ed-line);background:transparent;color:var(--ed-ink);font:inherit;font-size:.9rem;font-weight:600;border-radius:999px;padding:8px 14px;white-space:nowrap;cursor:pointer;min-height:40px}
 .ed-chip[aria-pressed="true"]{background:var(--ed-ink);color:var(--ed-bg);border-color:var(--ed-ink)}
 .ed-row{display:flex;gap:8px;flex-wrap:wrap}
@@ -233,6 +238,13 @@ input.num{font-family:var(--font-mono);font-size:1.25rem;font-weight:600}
   <p class="ed-hint">Arraste cada canto até a ponta do documento: se ele estiver torto, a foto é endireitada. Arraste o meio para mover.</p>
   <div class="ed-bot">
     <div class="ed-filters" id="edFilters" role="group" aria-label="Filtro"></div>
+    <div class="ed-bright">
+      <label for="edBright">Brilho</label>
+      <button class="ed-btn ico sm" id="edBrMinus" type="button" aria-label="Escurecer">−</button>
+      <input type="range" id="edBright" min="-50" max="50" step="5" value="0">
+      <button class="ed-btn ico sm" id="edBrPlus" type="button" aria-label="Clarear">+</button>
+      <output id="edBrightV" for="edBright">0</output>
+    </div>
     <div class="ed-row">
       <button class="ed-btn ico" id="edRotL" type="button" aria-label="Girar para a esquerda" title="Girar para a esquerda">↺</button>
       <button class="ed-btn ico" id="edRot" type="button" aria-label="Girar para a direita" title="Girar para a direita">↻</button>
@@ -269,16 +281,16 @@ const MODELOS = {"55":"NFe","57":"CTe","58":"MDFe","65":"NFCe","67":"CTe"};
 const st = { photos: [], key: null, numero: "", tipo: "CTe", nameEdited: false, reading: false, saved: [], example: true };
 /* Devolve "share" quando abriu o menu de enviar, ou "download" quando o PDF foi baixado. */
 let shareWhy = "";
-async function saveFile(blob, fname){
+async function saveFile(blob, fname, again){
   const file = new File([blob], fname, { type: "application/pdf" });
   shareWhy = "";
   let can = false;
   try{ can = !!(navigator.canShare && navigator.share && navigator.canShare({ files: [file] })); }catch(e){ shareWhy = "canShare: " + (e && e.name); }
   if (can){
-    try{ await navigator.share({ files: [file], title: fname }); return "share"; }
+    try{ await navigator.share({ files: [file] }); return "share"; }
     catch(e){
       if (e && e.name === "AbortError") throw { code: "declined" };
-      if (e && e.name === "NotAllowedError") throw { code: "gesture" };
+      if (e && e.name === "NotAllowedError" && !again) throw { code: "gesture" };
       shareWhy = (e && (e.name + " " + (e.message || ""))).trim();
     }
   } else if (!shareWhy) shareWhy = navigator.share ? "o navegador não aceita enviar PDF" : "o navegador não tem menu de enviar";
@@ -850,7 +862,7 @@ async function addFiles(files, lado){
     try{
       await tick();
       const { img, url } = await loadImage(f);
-      const ph = { img, url, file: f, rot: 0, lado, crop: FULL(), filter: defFilter, thumb: "" };
+      const ph = { img, url, file: f, rot: 0, lado, crop: FULL(), filter: defFilter, bright: 0, thumb: "" };
       ph.thumb = renderPhoto(ph, 360).toDataURL("image/jpeg", .7);
       st.photos.push(ph); added++;
     }catch(e){ loadErr = (e && e.message) || String(e); }
@@ -870,7 +882,7 @@ async function addFiles(files, lado){
   const res = await readPhotos(fronts.map(ph => ph.img));
   const cropped = ph => !isFull(ph.crop);
   if ((!res || !res.nums.length) && fronts.some(cropped) && !$("numero").value)
-    await readPhotos(fronts.filter(cropped).map(ph => renderPhoto({ ...ph, filter: "original" }, 2600)));
+    await readPhotos(fronts.filter(cropped).map(ph => renderPhoto({ ...ph, filter: "original", bright: 0 }, 2600)));
 }
 
 /* ---------- filtros e corte ---------- */
@@ -889,19 +901,33 @@ function shrink(src, w){
   const g = t.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(c, 0, 0, t.width, t.height);
   return t;
 }
-function applyFilter(c, f){
-  if (!f || f === "original") return c;
-  if (f === "cinza") return enhance(c);
+/* Brilho (s de -50 a +50): ajuste fino por cima do filtro.
+   Em "Clarear" muda o ponto de branco (menos estouro com s negativo);
+   em "Impressão" desloca o limite entre tinta e papel; em "Original" e "Cinza" é uma curva de gama. */
+function gammaAdj(c, s){
+  if (!s) return c;
+  const gm = Math.pow(2, -s / 50), lut = new Uint8ClampedArray(256);
+  for (let i = 0; i < 256; i++) lut[i] = Math.pow(i / 255, gm) * 255;
+  const g = c.getContext("2d"), d = g.getImageData(0, 0, c.width, c.height), p = d.data;
+  for (let i = 0; i < p.length; i += 4){ p[i] = lut[p[i]]; p[i+1] = lut[p[i+1]]; p[i+2] = lut[p[i+2]]; }
+  g.putImageData(d, 0, 0);
+  return c;
+}
+function applyFilter(c, f, s){
+  s = +s || 0;
+  if (!f || f === "original") return gammaAdj(c, s);
+  if (f === "cinza") return gammaAdj(enhance(c), s);
   const W = c.width, H = c.height, g = c.getContext("2d");
   const d = g.getImageData(0, 0, W, H), p = d.data, n = W * H;
   const small = shrink(c, Math.max(8, Math.round(W / 28)));
   const bgc = document.createElement("canvas"); bgc.width = W; bgc.height = H;
   const bg = bgc.getContext("2d"); bg.imageSmoothingQuality = "high"; bg.drawImage(small, 0, 0, W, H);
   const b = bg.getImageData(0, 0, W, H).data;
+  const wp = .9 * Math.pow(2, -s / 60), sh0 = s / 250;
   if (f === "clarear"){
     for (let i = 0; i < p.length; i += 4){
       for (let ch = 0; ch < 3; ch++){
-        let x = p[i+ch] / Math.max(24, b[i+ch]) / .9; x = Math.max(0, Math.min(1, x));
+        let x = p[i+ch] / Math.max(24, b[i+ch]) / wp; x = Math.max(0, Math.min(1, x));
         p[i+ch] = Math.pow(x, 1.15) * 255;
       }
     }
@@ -909,7 +935,7 @@ function applyFilter(c, f){
     for (let i = 0; i < p.length; i += 4){
       const y = p[i]*.299 + p[i+1]*.587 + p[i+2]*.114;
       const by = Math.max(24, b[i]*.299 + b[i+1]*.587 + b[i+2]*.114);
-      let x = (y / by - .58) / (.93 - .58); x = Math.max(0, Math.min(1, x));
+      let x = (y / by - (.58 - sh0)) / (.93 - .58); x = Math.max(0, Math.min(1, x));
       x = x * x * (3 - 2 * x);
       p[i] = p[i+1] = p[i+2] = x * 255;
     }
@@ -971,7 +997,7 @@ function renderPhoto(ph, maxSide){
     const kk = Math.min(1, maxSide / Math.max(W, Hh, 1));
     const fullQ = toCanvas(ph.img, Math.max(rw, rh) * kk, ph.rot), s = fullQ.width / rw;
     const out = warpQuad(fullQ, P.map(([x, y]) => [x * s, y * s]), Math.max(1, Math.round(W * s)), Math.max(1, Math.round(Hh * s)));
-    return applyFilter(out, ph.filter);
+    return applyFilter(out, ph.filter, ph.bright);
   }
   const k0 = { x0: q[0][0], y0: q[0][1], x1: q[2][0], y1: q[2][1] };
   const cw = (k0.x1 - k0.x0) * rw, chh = (k0.y1 - k0.y0) * rh;
@@ -981,21 +1007,21 @@ function renderPhoto(ph, maxSide){
   const sw = Math.max(1, Math.round((k0.x1 - k0.x0) * full.width)), sh = Math.max(1, Math.round((k0.y1 - k0.y0) * full.height));
   const out = document.createElement("canvas"); out.width = sw; out.height = sh;
   out.getContext("2d").drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
-  return applyFilter(out, ph.filter);
+  return applyFilter(out, ph.filter, ph.bright);
 }
 
 async function rereadAfterCrop(ph){
-  await readPhotos([renderPhoto({ ...ph, filter: "original" }, 2600)]);
+  await readPhotos([renderPhoto({ ...ph, filter: "original", bright: 0 }, 2600)]);
 }
 
 /* ---------- editor ---------- */
 const ED_M = 16;
-const ed = { ph: null, rot: 0, crop: null, filter: "", base: null, view: null, drag: null, box: null };
+const ed = { ph: null, rot: 0, crop: null, filter: "", bright: 0, base: null, view: null, drag: null, box: null };
 function edBuild(){
   ed.base = toCanvas(ed.ph.img, 1100, ed.rot);
   const v = document.createElement("canvas"); v.width = ed.base.width; v.height = ed.base.height;
   v.getContext("2d").drawImage(ed.base, 0, 0);
-  ed.view = applyFilter(v, ed.filter);
+  ed.view = applyFilter(v, ed.filter, ed.bright);
   edLayout();
 }
 function edLayout(){
@@ -1078,6 +1104,7 @@ function edFilters(){
 }
 function openEditor(ph){
   ed.ph = ph; ed.rot = ph.rot; ed.crop = (ph.crop || FULL()).map(c => c.slice()); ed.filter = ph.filter;
+  ed.bright = ph.bright || 0; $("edBright").value = ed.bright; edBrightLabel();
   $("edTitle").textContent = "Ajustar " + (ph.lado === "verso" ? "verso" : "frente");
   $("ed").hidden = false; document.body.style.overflow = "hidden";
   edFilters();
@@ -1091,11 +1118,20 @@ $("edCv").addEventListener("pointercancel", edUp);
 window.addEventListener("resize", () => { if (ed.ph && ed.base) edLayout(); });
 $("edCancel").onclick = closeEditor;
 $("edRot").onclick = () => { ed.rot = (ed.rot + 90) % 360; ed.crop = rotCrop(ed.crop); edBuild(); };
+function edBrightLabel(){ const v = ed.bright; $("edBrightV").textContent = (v > 0 ? "+" : "") + v; }
+let edBrT = 0;
+function edSetBright(v){
+  ed.bright = Math.max(-50, Math.min(50, Math.round(v / 5) * 5)); $("edBright").value = ed.bright; edBrightLabel();
+  cancelAnimationFrame(edBrT); edBrT = requestAnimationFrame(() => { if (ed.ph) edBuild(); });
+}
+$("edBright").addEventListener("input", e => edSetBright(+e.target.value));
+$("edBrMinus").onclick = () => edSetBright(ed.bright - 5);
+$("edBrPlus").onclick = () => edSetBright(ed.bright + 5);
 $("edRotL").onclick = () => { ed.rot = (ed.rot + 270) % 360; ed.crop = rotCropL(ed.crop); edBuild(); };
 $("edFull").onclick = () => { ed.crop = FULL(); edDraw(); };
 $("edOk").onclick = () => {
   const ph = ed.ph; if (!ph) return closeEditor();
-  ph.rot = ed.rot; ph.crop = ed.crop; ph.filter = ed.filter;
+  ph.rot = ed.rot; ph.crop = ed.crop; ph.filter = ed.filter; ph.bright = ed.bright;
   defFilter = ed.filter; try{ localStorage.setItem("filtro", defFilter); }catch(e){}
   ph.thumb = renderPhoto(ph, 360).toDataURL("image/jpeg", .7);
   closeEditor(); renderShots();
@@ -1119,7 +1155,7 @@ async function savePdf(){
   const name = $("fname").value.trim().replace(/[\\/:*?"<>|]+/g, "-");
   const fname = /\.pdf$/i.test(name) ? name : name + ".pdf";
   const btn = $("saveBtn"); btn.disabled = true;
-  const sig = fname + "|" + JSON.stringify(st.photos.map(p => [p.url, p.rot, p.crop, p.filter, p.lado]));
+  const sig = fname + "|" + JSON.stringify(st.photos.map(p => [p.url, p.rot, p.crop, p.filter, p.bright, p.lado]));
   let blob = st.ready && st.ready.sig === sig ? st.ready.blob : null;
   try{
     if (!blob){
@@ -1142,7 +1178,7 @@ async function savePdf(){
     blob = pdf.output("blob");
     st.ready = { sig, blob };
     }
-    const how = await saveFile(blob, fname);
+    const how = await saveFile(blob, fname, !!(st.ready && st.ready.tries));
     st.ready = null;
     const n = ($("numero").value || "").replace(/[^\d-]/g, "");
     st.saved.unshift({ name: fname, tipo: $("tipo").value, numero: n, pages: st.photos.length,
@@ -1155,7 +1191,7 @@ async function savePdf(){
     else setMsg("saveMsg", (how === "download" ? "Baixado: " : "Enviado: ") + fname + ". Se o Nextcloud mostrar erro, use Salvar de novo na lista de salvos.");
   }catch(e){
     const c = e && e.code;
-    if (c === "gesture"){ setMsg("saveMsg", "PDF pronto. Toque em Salvar PDF mais uma vez para escolher o Nextcloud.", "warn"); return; }
+    if (c === "gesture"){ if (st.ready) st.ready.tries = 1; setMsg("saveMsg", "PDF pronto. Toque em Salvar PDF mais uma vez para escolher o Nextcloud.", "warn"); return; }
     setMsg("saveMsg", c === "declined" ? "Salvamento cancelado." :
       c === "rate_limited" ? "Já existe uma janela de salvar aberta. Feche-a e tente de novo." :
       "Não consegui salvar o PDF. Tente de novo.", c === "declined" ? "" : "err");
@@ -1180,7 +1216,7 @@ function renderSaved(){
       re.onclick = async () => {
         re.disabled = true;
         try{
-          const how = await saveFile(s.blob, s.name);
+          const how = await saveFile(s.blob, s.name, true);
           if (how === "download" && isMobile()) setMsg("saveMsg", downMsg(s.name), "warn");
           else setMsg("saveMsg", "Enviado de novo: " + s.name + ".");
         }
