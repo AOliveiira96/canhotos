@@ -71,6 +71,8 @@ h1{font-size:1.45rem;font-weight:700;margin:0;letter-spacing:-.01em;text-wrap:ba
 .ed-hint{font-size:.8rem;color:var(--ed-muted);text-align:center;margin:0}
 .ed-bot{display:flex;flex-direction:column;gap:10px;padding:8px 12px 14px}
 .ed-filters{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
+.ed-adj{gap:8px}
+.ed-adj .ed-chip{flex:0 0 auto}
 .ed-bright{display:flex;align-items:center;gap:8px;color:#fff;font-size:.88rem}
 .ed-bright label{min-width:44px}
 .ed-bright input{flex:1;min-width:0;accent-color:#8fb0ff;height:28px}
@@ -237,13 +239,26 @@ input.num{font-family:var(--font-mono);font-size:1.25rem;font-weight:600}
   <div class="ed-stage" id="edStage"><canvas id="edCv" aria-label="Arraste os cantos para cortar"></canvas></div>
   <p class="ed-hint">Arraste cada canto até a ponta do documento: se ele estiver torto, a foto é endireitada. Arraste o meio para mover.</p>
   <div class="ed-bot">
-    <div class="ed-filters" id="edFilters" role="group" aria-label="Filtro"></div>
+    <div class="ed-frow">
+      <div class="ed-filters" id="edFilters" role="group" aria-label="Filtro"></div>
+    </div>
+    <div class="ed-row ed-adj">
+      <button class="ed-chip" id="edHdr" type="button" aria-pressed="false">HDR</button>
+      <button class="ed-chip" id="edReset" type="button">Zerar ajustes</button>
+    </div>
     <div class="ed-bright">
       <label for="edBright">Brilho</label>
       <button class="ed-btn ico sm" id="edBrMinus" type="button" aria-label="Escurecer">−</button>
       <input type="range" id="edBright" min="-50" max="50" step="5" value="0">
       <button class="ed-btn ico sm" id="edBrPlus" type="button" aria-label="Clarear">+</button>
       <output id="edBrightV" for="edBright">0</output>
+    </div>
+    <div class="ed-bright">
+      <label for="edContrast">Contr.</label>
+      <button class="ed-btn ico sm" id="edCtMinus" type="button" aria-label="Menos contraste">−</button>
+      <input type="range" id="edContrast" min="-50" max="50" step="5" value="0">
+      <button class="ed-btn ico sm" id="edCtPlus" type="button" aria-label="Mais contraste">+</button>
+      <output id="edContrastV" for="edContrast">0</output>
     </div>
     <div class="ed-row">
       <button class="ed-btn ico" id="edRotL" type="button" aria-label="Girar para a esquerda" title="Girar para a esquerda">↺</button>
@@ -862,7 +877,7 @@ async function addFiles(files, lado){
     try{
       await tick();
       const { img, url } = await loadImage(f);
-      const ph = { img, url, file: f, rot: 0, lado, crop: FULL(), filter: defFilter, bright: 0, thumb: "" };
+      const ph = { img, url, file: f, rot: 0, lado, crop: FULL(), filter: defFilter, bright: 0, contrast: 0, hdr: false, thumb: "" };
       ph.thumb = renderPhoto(ph, 360).toDataURL("image/jpeg", .7);
       st.photos.push(ph); added++;
     }catch(e){ loadErr = (e && e.message) || String(e); }
@@ -882,7 +897,7 @@ async function addFiles(files, lado){
   const res = await readPhotos(fronts.map(ph => ph.img));
   const cropped = ph => !isFull(ph.crop);
   if ((!res || !res.nums.length) && fronts.some(cropped) && !$("numero").value)
-    await readPhotos(fronts.filter(cropped).map(ph => renderPhoto({ ...ph, filter: "original", bright: 0 }, 2600)));
+    await readPhotos(fronts.filter(cropped).map(ph => renderPhoto({ ...ph, filter: "original", bright: 0, contrast: 0, hdr: false }, 2600)));
 }
 
 /* ---------- filtros e corte ---------- */
@@ -904,19 +919,39 @@ function shrink(src, w){
 /* Brilho (s de -50 a +50): ajuste fino por cima do filtro.
    Em "Clarear" muda o ponto de branco (menos estouro com s negativo);
    em "Impressão" desloca o limite entre tinta e papel; em "Original" e "Cinza" é uma curva de gama. */
-function gammaAdj(c, s){
-  if (!s) return c;
-  const gm = Math.pow(2, -s / 50), lut = new Uint8ClampedArray(256);
-  for (let i = 0; i < 256; i++) lut[i] = Math.pow(i / 255, gm) * 255;
+/* Curva final: brilho s (gama) e contraste k (-50 a +50, em torno do cinza médio). */
+function gammaAdj(c, s, k){
+  s = +s || 0; k = +k || 0;
+  if (!s && !k) return c;
+  const gm = Math.pow(2, -s / 50), ck = Math.pow(2, k / 50), lut = new Uint8ClampedArray(256);
+  for (let i = 0; i < 256; i++){ const v = Math.pow(i / 255, gm); lut[i] = ((v - .5) * ck + .5) * 255; }
   const g = c.getContext("2d"), d = g.getImageData(0, 0, c.width, c.height), p = d.data;
   for (let i = 0; i < p.length; i += 4){ p[i] = lut[p[i]]; p[i+1] = lut[p[i+1]]; p[i+2] = lut[p[i+2]]; }
   g.putImageData(d, 0, 0);
   return c;
 }
-function applyFilter(c, f, s){
-  s = +s || 0;
-  if (!f || f === "original") return gammaAdj(c, s);
-  if (f === "cinza") return gammaAdj(enhance(c), s);
+/* HDR: equaliza a luz da foto (clareia cantos e sombras, segura áreas muito claras)
+   comparando cada ponto com a média da região em volta. */
+function hdrAdj(c){
+  const W = c.width, H = c.height, g = c.getContext("2d");
+  const d = g.getImageData(0, 0, W, H), p = d.data;
+  const small = shrink(c, Math.max(8, Math.round(W / 20)));
+  const bgc = document.createElement("canvas"); bgc.width = W; bgc.height = H;
+  const bg = bgc.getContext("2d"); bg.imageSmoothingQuality = "high"; bg.drawImage(small, 0, 0, W, H);
+  const b = bg.getImageData(0, 0, W, H).data;
+  for (let i = 0; i < p.length; i += 4){
+    const L = Math.max(12, b[i] * .299 + b[i+1] * .587 + b[i+2] * .114) / 255;
+    const gain = Math.max(.7, Math.min(2.6, Math.pow(.62 / L, .65)));
+    p[i] = p[i] * gain; p[i+1] = p[i+1] * gain; p[i+2] = p[i+2] * gain;
+  }
+  g.putImageData(d, 0, 0);
+  return c;
+}
+function applyFilter(c, f, s, k, hdr){
+  s = +s || 0; k = +k || 0;
+  if (hdr) c = hdrAdj(c);
+  if (!f || f === "original") return gammaAdj(c, s, k);
+  if (f === "cinza") return gammaAdj(enhance(c), s, k);
   const W = c.width, H = c.height, g = c.getContext("2d");
   const d = g.getImageData(0, 0, W, H), p = d.data, n = W * H;
   const small = shrink(c, Math.max(8, Math.round(W / 28)));
@@ -941,7 +976,7 @@ function applyFilter(c, f, s){
     }
   }
   g.putImageData(d, 0, 0);
-  return c;
+  return gammaAdj(c, 0, k);
 }
 /* O corte é um quadrilátero livre: 4 cantos [x, y] de 0 a 1, na ordem
    superior esquerdo, superior direito, inferior direito, inferior esquerdo.
@@ -997,7 +1032,7 @@ function renderPhoto(ph, maxSide){
     const kk = Math.min(1, maxSide / Math.max(W, Hh, 1));
     const fullQ = toCanvas(ph.img, Math.max(rw, rh) * kk, ph.rot), s = fullQ.width / rw;
     const out = warpQuad(fullQ, P.map(([x, y]) => [x * s, y * s]), Math.max(1, Math.round(W * s)), Math.max(1, Math.round(Hh * s)));
-    return applyFilter(out, ph.filter, ph.bright);
+    return applyFilter(out, ph.filter, ph.bright, ph.contrast, ph.hdr);
   }
   const k0 = { x0: q[0][0], y0: q[0][1], x1: q[2][0], y1: q[2][1] };
   const cw = (k0.x1 - k0.x0) * rw, chh = (k0.y1 - k0.y0) * rh;
@@ -1007,21 +1042,21 @@ function renderPhoto(ph, maxSide){
   const sw = Math.max(1, Math.round((k0.x1 - k0.x0) * full.width)), sh = Math.max(1, Math.round((k0.y1 - k0.y0) * full.height));
   const out = document.createElement("canvas"); out.width = sw; out.height = sh;
   out.getContext("2d").drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
-  return applyFilter(out, ph.filter, ph.bright);
+  return applyFilter(out, ph.filter, ph.bright, ph.contrast, ph.hdr);
 }
 
 async function rereadAfterCrop(ph){
-  await readPhotos([renderPhoto({ ...ph, filter: "original", bright: 0 }, 2600)]);
+  await readPhotos([renderPhoto({ ...ph, filter: "original", bright: 0, contrast: 0, hdr: false }, 2600)]);
 }
 
 /* ---------- editor ---------- */
 const ED_M = 16;
-const ed = { ph: null, rot: 0, crop: null, filter: "", bright: 0, base: null, view: null, drag: null, box: null };
+const ed = { ph: null, rot: 0, crop: null, filter: "", bright: 0, contrast: 0, hdr: false, base: null, view: null, drag: null, box: null };
 function edBuild(){
   ed.base = toCanvas(ed.ph.img, 1100, ed.rot);
   const v = document.createElement("canvas"); v.width = ed.base.width; v.height = ed.base.height;
   v.getContext("2d").drawImage(ed.base, 0, 0);
-  ed.view = applyFilter(v, ed.filter, ed.bright);
+  ed.view = applyFilter(v, ed.filter, ed.bright, ed.contrast, ed.hdr);
   edLayout();
 }
 function edLayout(){
@@ -1054,6 +1089,27 @@ function edDraw(){
     g.beginPath(); g.arc(x, y, ed.drag && ed.drag.mode === i ? 14 : 11, 0, Math.PI * 2); g.fillStyle = "#FFFFFF"; g.fill();
     g.lineWidth = 3; g.strokeStyle = "#2447A3"; g.stroke();
   });
+  if (ed.drag && typeof ed.drag.mode === "number") edLoupe(g, P, ed.drag.mode);
+}
+/* Lupa: enquanto arrasta um canto, mostra a região ampliada longe do dedo. */
+function edLoupe(g, P, i){
+  const { iw, ih, dpr } = ed.box, W = iw + 2 * ED_M, H = ih + 2 * ED_M;
+  const R = Math.round(Math.min(64, Math.max(44, Math.min(W, H) * .2))), Z = 3, [px, py] = P[i];
+  const cx = px < W / 2 ? W - R - 6 : R + 6;
+  const cy = py < H * .42 ? H - R - 6 : R + 6;
+  g.save();
+  g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.clip();
+  g.fillStyle = "#000"; g.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+  g.setTransform(dpr * Z, 0, 0, dpr * Z, dpr * (cx - px * Z), dpr * (cy - py * Z));
+  g.imageSmoothingQuality = "high";
+  g.drawImage(ed.view, ED_M, ED_M, iw, ih);
+  g.strokeStyle = "#FFFFFF"; g.lineWidth = 2 / Z;
+  g.beginPath(); g.moveTo(P[0][0], P[0][1]); for (let j = 1; j < 4; j++) g.lineTo(P[j][0], P[j][1]); g.closePath(); g.stroke();
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.strokeStyle = "#FF3B30"; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(cx - 10, cy); g.lineTo(cx + 10, cy); g.moveTo(cx, cy - 10); g.lineTo(cx, cy + 10); g.stroke();
+  g.restore();
+  g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.lineWidth = 3; g.strokeStyle = "#FFFFFF"; g.stroke();
 }
 function edInside(p, q){
   let inside = false;
@@ -1104,7 +1160,8 @@ function edFilters(){
 }
 function openEditor(ph){
   ed.ph = ph; ed.rot = ph.rot; ed.crop = (ph.crop || FULL()).map(c => c.slice()); ed.filter = ph.filter;
-  ed.bright = ph.bright || 0; $("edBright").value = ed.bright; edBrightLabel();
+  ed.bright = ph.bright || 0; ed.contrast = ph.contrast || 0; ed.hdr = !!ph.hdr;
+  $("edBright").value = ed.bright; $("edContrast").value = ed.contrast; edBrightLabel();
   $("edTitle").textContent = "Ajustar " + (ph.lado === "verso" ? "verso" : "frente");
   $("ed").hidden = false; document.body.style.overflow = "hidden";
   edFilters();
@@ -1118,20 +1175,29 @@ $("edCv").addEventListener("pointercancel", edUp);
 window.addEventListener("resize", () => { if (ed.ph && ed.base) edLayout(); });
 $("edCancel").onclick = closeEditor;
 $("edRot").onclick = () => { ed.rot = (ed.rot + 90) % 360; ed.crop = rotCrop(ed.crop); edBuild(); };
-function edBrightLabel(){ const v = ed.bright; $("edBrightV").textContent = (v > 0 ? "+" : "") + v; }
-let edBrT = 0;
-function edSetBright(v){
-  ed.bright = Math.max(-50, Math.min(50, Math.round(v / 5) * 5)); $("edBright").value = ed.bright; edBrightLabel();
-  cancelAnimationFrame(edBrT); edBrT = requestAnimationFrame(() => { if (ed.ph) edBuild(); });
+const sgn = v => (v > 0 ? "+" : "") + v;
+function edBrightLabel(){
+  $("edBrightV").textContent = sgn(ed.bright); $("edContrastV").textContent = sgn(ed.contrast);
+  $("edHdr").setAttribute("aria-pressed", String(ed.hdr));
 }
+let edBrT = 0;
+const edRebuild = () => { cancelAnimationFrame(edBrT); edBrT = requestAnimationFrame(() => { if (ed.ph) edBuild(); }); };
+const clamp50 = v => Math.max(-50, Math.min(50, Math.round(v / 5) * 5));
+function edSetBright(v){ ed.bright = clamp50(v); $("edBright").value = ed.bright; edBrightLabel(); edRebuild(); }
+function edSetContrast(v){ ed.contrast = clamp50(v); $("edContrast").value = ed.contrast; edBrightLabel(); edRebuild(); }
 $("edBright").addEventListener("input", e => edSetBright(+e.target.value));
 $("edBrMinus").onclick = () => edSetBright(ed.bright - 5);
 $("edBrPlus").onclick = () => edSetBright(ed.bright + 5);
+$("edContrast").addEventListener("input", e => edSetContrast(+e.target.value));
+$("edCtMinus").onclick = () => edSetContrast(ed.contrast - 5);
+$("edCtPlus").onclick = () => edSetContrast(ed.contrast + 5);
+$("edHdr").onclick = () => { ed.hdr = !ed.hdr; edBrightLabel(); edRebuild(); };
+$("edReset").onclick = () => { ed.bright = 0; ed.contrast = 0; ed.hdr = false; $("edBright").value = 0; $("edContrast").value = 0; edBrightLabel(); edRebuild(); };
 $("edRotL").onclick = () => { ed.rot = (ed.rot + 270) % 360; ed.crop = rotCropL(ed.crop); edBuild(); };
 $("edFull").onclick = () => { ed.crop = FULL(); edDraw(); };
 $("edOk").onclick = () => {
   const ph = ed.ph; if (!ph) return closeEditor();
-  ph.rot = ed.rot; ph.crop = ed.crop; ph.filter = ed.filter; ph.bright = ed.bright;
+  ph.rot = ed.rot; ph.crop = ed.crop; ph.filter = ed.filter; ph.bright = ed.bright; ph.contrast = ed.contrast; ph.hdr = ed.hdr;
   defFilter = ed.filter; try{ localStorage.setItem("filtro", defFilter); }catch(e){}
   ph.thumb = renderPhoto(ph, 360).toDataURL("image/jpeg", .7);
   closeEditor(); renderShots();
@@ -1155,7 +1221,7 @@ async function savePdf(){
   const name = $("fname").value.trim().replace(/[\\/:*?"<>|]+/g, "-");
   const fname = /\.pdf$/i.test(name) ? name : name + ".pdf";
   const btn = $("saveBtn"); btn.disabled = true;
-  const sig = fname + "|" + JSON.stringify(st.photos.map(p => [p.url, p.rot, p.crop, p.filter, p.bright, p.lado]));
+  const sig = fname + "|" + JSON.stringify(st.photos.map(p => [p.url, p.rot, p.crop, p.filter, p.bright, p.contrast, p.hdr, p.lado]));
   let blob = st.ready && st.ready.sig === sig ? st.ready.blob : null;
   try{
     if (!blob){
