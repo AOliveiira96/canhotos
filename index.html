@@ -71,7 +71,7 @@ h1{font-size:1.45rem;font-weight:700;margin:0;letter-spacing:-.01em;text-wrap:ba
 .ed-hint{font-size:.8rem;color:var(--ed-muted);text-align:center;margin:0}
 .ed-bot{display:flex;flex-direction:column;gap:10px;padding:8px 12px 14px}
 .ed-filters{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
-.ed-adj{gap:8px}
+.ed-row.ed-adj{gap:8px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
 .ed-adj .ed-chip{flex:0 0 auto}
 .ed-bright{display:flex;align-items:center;gap:8px;color:#fff;font-size:.88rem}
 .ed-bright label{min-width:44px}
@@ -237,13 +237,15 @@ input.num{font-family:var(--font-mono);font-size:1.25rem;font-weight:600}
     <button class="ed-btn go" id="edOk" type="button">Pronto</button>
   </div>
   <div class="ed-stage" id="edStage"><canvas id="edCv" aria-label="Arraste os cantos para cortar"></canvas></div>
-  <p class="ed-hint">Arraste cada canto até a ponta do documento: se ele estiver torto, a foto é endireitada. Arraste o meio para mover.</p>
+  <p class="ed-hint">Cantos: ajustam a ponta (endireita se estiver torto). Barrinhas dos lados: empurram o lado. Meio: move o corte sem mudar o formato.</p>
   <div class="ed-bot">
     <div class="ed-frow">
       <div class="ed-filters" id="edFilters" role="group" aria-label="Filtro"></div>
     </div>
     <div class="ed-row ed-adj">
       <button class="ed-chip" id="edHdr" type="button" aria-pressed="false">HDR</button>
+      <button class="ed-chip" id="edSharp" type="button" aria-pressed="false">Nitidez</button>
+      <button class="ed-chip" id="edWb" type="button" aria-pressed="false">Tirar amarelado</button>
       <button class="ed-chip" id="edReset" type="button">Zerar ajustes</button>
     </div>
     <div class="ed-bright">
@@ -877,7 +879,7 @@ async function addFiles(files, lado){
     try{
       await tick();
       const { img, url } = await loadImage(f);
-      const ph = { img, url, file: f, rot: 0, lado, crop: FULL(), filter: defFilter, bright: 0, contrast: 0, hdr: false, thumb: "" };
+      const ph = { img, url, file: f, rot: 0, lado, crop: FULL(), filter: defFilter, bright: 0, contrast: 0, hdr: false, sharp: false, wb: false, thumb: "" };
       ph.thumb = renderPhoto(ph, 360).toDataURL("image/jpeg", .7);
       st.photos.push(ph); added++;
     }catch(e){ loadErr = (e && e.message) || String(e); }
@@ -897,7 +899,7 @@ async function addFiles(files, lado){
   const res = await readPhotos(fronts.map(ph => ph.img));
   const cropped = ph => !isFull(ph.crop);
   if ((!res || !res.nums.length) && fronts.some(cropped) && !$("numero").value)
-    await readPhotos(fronts.filter(cropped).map(ph => renderPhoto({ ...ph, filter: "original", bright: 0, contrast: 0, hdr: false }, 2600)));
+    await readPhotos(fronts.filter(cropped).map(ph => renderPhoto({ ...ph, filter: "original", bright: 0, contrast: 0, hdr: false, sharp: false, wb: false }, 2600)));
 }
 
 /* ---------- filtros e corte ---------- */
@@ -947,7 +949,46 @@ function hdrAdj(c){
   g.putImageData(d, 0, 0);
   return c;
 }
-function applyFilter(c, f, s, k, hdr){
+/* Branco: tira o amarelado/azulado da luz, fazendo o papel (as partes mais claras) ficar branco neutro. */
+function wbAdj(c){
+  const g = c.getContext("2d"), d = g.getImageData(0, 0, c.width, c.height), p = d.data;
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < p.length; i += 16) hist[(p[i] * 299 + p[i+1] * 587 + p[i+2] * 114) / 1000 | 0]++;
+  let tot = 0; for (const v of hist) tot += v;
+  let cut = 255, acc = 0; for (; cut > 0; cut--){ acc += hist[cut]; if (acc > tot * .12) break; }
+  let r = 0, gg = 0, b = 0, n = 0;
+  for (let i = 0; i < p.length; i += 16){
+    if ((p[i] * 299 + p[i+1] * 587 + p[i+2] * 114) / 1000 < cut) continue;
+    r += p[i]; gg += p[i+1]; b += p[i+2]; n++;
+  }
+  if (!n) return c;
+  r /= n; gg /= n; b /= n;
+  const m = Math.max(r, gg, b), kr = m / Math.max(1, r), kg = m / Math.max(1, gg), kb = m / Math.max(1, b);
+  for (let i = 0; i < p.length; i += 4){ p[i] *= kr; p[i+1] *= kg; p[i+2] *= kb; }
+  g.putImageData(d, 0, 0);
+  return c;
+}
+/* Nitidez: reforça as bordas das letras (máscara de nitidez 3x3). */
+function sharpAdj(c){
+  const W = c.width, H = c.height, g = c.getContext("2d"), d = g.getImageData(0, 0, W, H), p = d.data, s = new Uint8ClampedArray(p);
+  const a = .8;
+  for (let y = 1; y < H - 1; y++){
+    for (let x = 1; x < W - 1; x++){
+      const i = (y * W + x) * 4;
+      for (let ch = 0; ch < 3; ch++){
+        const j = i + ch, avg = (s[j - 4] + s[j + 4] + s[j - W * 4] + s[j + W * 4]) / 4;
+        p[j] = s[j] + a * (s[j] - avg);
+      }
+    }
+  }
+  g.putImageData(d, 0, 0);
+  return c;
+}
+function applyFilter(c, f, s, k, hdr, sharp, wb){
+  const fin = x => sharp ? sharpAdj(x) : x;
+  return fin(applyFilterBase(wb ? wbAdj(c) : c, f, s, k, hdr));
+}
+function applyFilterBase(c, f, s, k, hdr){
   s = +s || 0; k = +k || 0;
   if (hdr) c = hdrAdj(c);
   if (!f || f === "original") return gammaAdj(c, s, k);
@@ -1032,7 +1073,7 @@ function renderPhoto(ph, maxSide){
     const kk = Math.min(1, maxSide / Math.max(W, Hh, 1));
     const fullQ = toCanvas(ph.img, Math.max(rw, rh) * kk, ph.rot), s = fullQ.width / rw;
     const out = warpQuad(fullQ, P.map(([x, y]) => [x * s, y * s]), Math.max(1, Math.round(W * s)), Math.max(1, Math.round(Hh * s)));
-    return applyFilter(out, ph.filter, ph.bright, ph.contrast, ph.hdr);
+    return applyFilter(out, ph.filter, ph.bright, ph.contrast, ph.hdr, ph.sharp, ph.wb);
   }
   const k0 = { x0: q[0][0], y0: q[0][1], x1: q[2][0], y1: q[2][1] };
   const cw = (k0.x1 - k0.x0) * rw, chh = (k0.y1 - k0.y0) * rh;
@@ -1042,21 +1083,21 @@ function renderPhoto(ph, maxSide){
   const sw = Math.max(1, Math.round((k0.x1 - k0.x0) * full.width)), sh = Math.max(1, Math.round((k0.y1 - k0.y0) * full.height));
   const out = document.createElement("canvas"); out.width = sw; out.height = sh;
   out.getContext("2d").drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
-  return applyFilter(out, ph.filter, ph.bright, ph.contrast, ph.hdr);
+  return applyFilter(out, ph.filter, ph.bright, ph.contrast, ph.hdr, ph.sharp, ph.wb);
 }
 
 async function rereadAfterCrop(ph){
-  await readPhotos([renderPhoto({ ...ph, filter: "original", bright: 0, contrast: 0, hdr: false }, 2600)]);
+  await readPhotos([renderPhoto({ ...ph, filter: "original", bright: 0, contrast: 0, hdr: false, sharp: false, wb: false }, 2600)]);
 }
 
 /* ---------- editor ---------- */
 const ED_M = 16;
-const ed = { ph: null, rot: 0, crop: null, filter: "", bright: 0, contrast: 0, hdr: false, base: null, view: null, drag: null, box: null };
+const ed = { ph: null, rot: 0, crop: null, filter: "", bright: 0, contrast: 0, hdr: false, sharp: false, wb: false, base: null, view: null, drag: null, box: null };
 function edBuild(){
   ed.base = toCanvas(ed.ph.img, 1100, ed.rot);
   const v = document.createElement("canvas"); v.width = ed.base.width; v.height = ed.base.height;
   v.getContext("2d").drawImage(ed.base, 0, 0);
-  ed.view = applyFilter(v, ed.filter, ed.bright, ed.contrast, ed.hdr);
+  ed.view = applyFilter(v, ed.filter, ed.bright, ed.contrast, ed.hdr, ed.sharp, ed.wb);
   edLayout();
 }
 function edLayout(){
@@ -1085,6 +1126,14 @@ function edDraw(){
   for (const t of [1/3, 2/3]){ line(lerp(P[0], P[1], t), lerp(P[3], P[2], t)); line(lerp(P[0], P[3], t), lerp(P[1], P[2], t)); }
   g.strokeStyle = "#FFFFFF"; g.lineWidth = 2;
   g.beginPath(); g.moveTo(P[0][0], P[0][1]); for (let i = 1; i < 4; i++) g.lineTo(P[i][0], P[i][1]); g.closePath(); g.stroke();
+  for (let i = 0; i < 4; i++){
+    const a = P[i], b = P[(i + 1) % 4], mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const on = ed.drag && ed.drag.mode === "e" + i;
+    g.save(); g.translate(mx, my); g.rotate(ang);
+    g.beginPath(); g.roundRect ? g.roundRect(-16, -5, 32, 10, 5) : g.rect(-16, -5, 32, 10);
+    g.fillStyle = on ? "#8fb0ff" : "#FFFFFF"; g.fill(); g.lineWidth = 2; g.strokeStyle = "#2447A3"; g.stroke();
+    g.restore();
+  }
   P.forEach(([x, y], i) => {
     g.beginPath(); g.arc(x, y, ed.drag && ed.drag.mode === i ? 14 : 11, 0, Math.PI * 2); g.fillStyle = "#FFFFFF"; g.fill();
     g.lineWidth = 3; g.strokeStyle = "#2447A3"; g.stroke();
@@ -1123,10 +1172,25 @@ function edPos(e){
   const r = $("edCv").getBoundingClientRect();
   return { x: (e.clientX - r.left - ED_M) / ed.box.iw, y: (e.clientY - r.top - ED_M) / ed.box.ih };
 }
+/* Toque no canto: mexe só aquele canto. Toque num lado: empurra o lado inteiro, sem entortar.
+   Toque no meio: move o corte inteiro, mantendo o formato. */
+function edSegDist(p, a, b, iw, ih){
+  const ax = a[0] * iw, ay = a[1] * ih, bx = b[0] * iw, by = b[1] * ih, px = p.x * iw, py = p.y * ih;
+  const vx = bx - ax, vy = by - ay, L = vx * vx + vy * vy || 1;
+  const tt = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / L));
+  return { d: Math.hypot(px - (ax + vx * tt), py - (ay + vy * tt)), t: tt };
+}
 function edDown(e){
   const p = edPos(e), q = ed.crop, { iw, ih } = ed.box;
-  let mode = null, best = 34;
+  let mode = null, best = 26;
   q.forEach(([x, y], i) => { const dpx = Math.hypot((x - p.x) * iw, (y - p.y) * ih); if (dpx <= best){ best = dpx; mode = i; } });
+  if (mode === null){
+    let bestE = 20;
+    for (let i = 0; i < 4; i++){
+      const s = edSegDist(p, q[i], q[(i + 1) % 4], iw, ih);
+      if (s.d <= bestE && s.t > .08 && s.t < .92){ bestE = s.d; mode = "e" + i; }
+    }
+  }
   if (mode === null && edInside(p, q)) mode = "move";
   if (mode === null) return;
   e.preventDefault();
@@ -1145,6 +1209,16 @@ function edMove(e){
     dx = Math.max(-Math.min(...xs), Math.min(1 - Math.max(...xs), dx));
     dy = Math.max(-Math.min(...ys), Math.min(1 - Math.max(...ys), dy));
     q.forEach(c => { c[0] += dx; c[1] += dy; });
+  } else if (typeof d.mode === "string" && d.mode[0] === "e"){
+    const { iw, ih } = ed.box, i = +d.mode[1], j = (i + 1) % 4;
+    const ex = (q[j][0] - q[i][0]) * iw, ey = (q[j][1] - q[i][1]) * ih, el = Math.hypot(ex, ey) || 1;
+    const nx = -ey / el, ny = ex / el;
+    const mv = (p.x - d.p.x) * iw * nx + (p.y - d.p.y) * ih * ny;
+    let ox = nx * mv / iw, oy = ny * mv / ih;
+    for (const k of [i, j]){
+      ox = Math.max(-q[k][0], Math.min(1 - q[k][0], ox)); oy = Math.max(-q[k][1], Math.min(1 - q[k][1], oy));
+    }
+    for (const k of [i, j]){ q[k][0] += ox; q[k][1] += oy; }
   } else q[d.mode] = [cl(p.x), cl(p.y)];
   ed.crop = q; edDraw();
 }
@@ -1160,7 +1234,7 @@ function edFilters(){
 }
 function openEditor(ph){
   ed.ph = ph; ed.rot = ph.rot; ed.crop = (ph.crop || FULL()).map(c => c.slice()); ed.filter = ph.filter;
-  ed.bright = ph.bright || 0; ed.contrast = ph.contrast || 0; ed.hdr = !!ph.hdr;
+  ed.bright = ph.bright || 0; ed.contrast = ph.contrast || 0; ed.hdr = !!ph.hdr; ed.sharp = !!ph.sharp; ed.wb = !!ph.wb;
   $("edBright").value = ed.bright; $("edContrast").value = ed.contrast; edBrightLabel();
   $("edTitle").textContent = "Ajustar " + (ph.lado === "verso" ? "verso" : "frente");
   $("ed").hidden = false; document.body.style.overflow = "hidden";
@@ -1179,6 +1253,8 @@ const sgn = v => (v > 0 ? "+" : "") + v;
 function edBrightLabel(){
   $("edBrightV").textContent = sgn(ed.bright); $("edContrastV").textContent = sgn(ed.contrast);
   $("edHdr").setAttribute("aria-pressed", String(ed.hdr));
+  $("edSharp").setAttribute("aria-pressed", String(ed.sharp));
+  $("edWb").setAttribute("aria-pressed", String(ed.wb));
 }
 let edBrT = 0;
 const edRebuild = () => { cancelAnimationFrame(edBrT); edBrT = requestAnimationFrame(() => { if (ed.ph) edBuild(); }); };
@@ -1192,12 +1268,14 @@ $("edContrast").addEventListener("input", e => edSetContrast(+e.target.value));
 $("edCtMinus").onclick = () => edSetContrast(ed.contrast - 5);
 $("edCtPlus").onclick = () => edSetContrast(ed.contrast + 5);
 $("edHdr").onclick = () => { ed.hdr = !ed.hdr; edBrightLabel(); edRebuild(); };
-$("edReset").onclick = () => { ed.bright = 0; ed.contrast = 0; ed.hdr = false; $("edBright").value = 0; $("edContrast").value = 0; edBrightLabel(); edRebuild(); };
+$("edSharp").onclick = () => { ed.sharp = !ed.sharp; edBrightLabel(); edRebuild(); };
+$("edWb").onclick = () => { ed.wb = !ed.wb; edBrightLabel(); edRebuild(); };
+$("edReset").onclick = () => { ed.bright = 0; ed.contrast = 0; ed.hdr = false; ed.sharp = false; ed.wb = false; $("edBright").value = 0; $("edContrast").value = 0; edBrightLabel(); edRebuild(); };
 $("edRotL").onclick = () => { ed.rot = (ed.rot + 270) % 360; ed.crop = rotCropL(ed.crop); edBuild(); };
 $("edFull").onclick = () => { ed.crop = FULL(); edDraw(); };
 $("edOk").onclick = () => {
   const ph = ed.ph; if (!ph) return closeEditor();
-  ph.rot = ed.rot; ph.crop = ed.crop; ph.filter = ed.filter; ph.bright = ed.bright; ph.contrast = ed.contrast; ph.hdr = ed.hdr;
+  ph.rot = ed.rot; ph.crop = ed.crop; ph.filter = ed.filter; ph.bright = ed.bright; ph.contrast = ed.contrast; ph.hdr = ed.hdr; ph.sharp = ed.sharp; ph.wb = ed.wb;
   defFilter = ed.filter; try{ localStorage.setItem("filtro", defFilter); }catch(e){}
   ph.thumb = renderPhoto(ph, 360).toDataURL("image/jpeg", .7);
   closeEditor(); renderShots();
@@ -1221,7 +1299,7 @@ async function savePdf(){
   const name = $("fname").value.trim().replace(/[\\/:*?"<>|]+/g, "-");
   const fname = /\.pdf$/i.test(name) ? name : name + ".pdf";
   const btn = $("saveBtn"); btn.disabled = true;
-  const sig = fname + "|" + JSON.stringify(st.photos.map(p => [p.url, p.rot, p.crop, p.filter, p.bright, p.contrast, p.hdr, p.lado]));
+  const sig = fname + "|" + JSON.stringify(st.photos.map(p => [p.url, p.rot, p.crop, p.filter, p.bright, p.contrast, p.hdr, p.sharp, p.wb, p.lado]));
   let blob = st.ready && st.ready.sig === sig ? st.ready.blob : null;
   try{
     if (!blob){
