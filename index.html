@@ -71,6 +71,9 @@ h1{font-size:1.45rem;font-weight:700;margin:0;letter-spacing:-.01em;text-wrap:ba
 .ed-hint{font-size:.8rem;color:var(--ed-muted);text-align:center;margin:0}
 .ed-bot{display:flex;flex-direction:column;gap:10px;padding:8px 12px 14px}
 .ed-filters{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
+.sbwarn{background:#3a2a10;border:1px solid #E3A64A;color:#F5E3C3;border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;font-size:.92rem}
+.sbwarn b{color:#FFD58A;font-size:1rem}
+.sbbtn{align-self:flex-start;background:#E3A64A;color:#1b1406;font-weight:700;text-decoration:none;border-radius:9px;padding:9px 14px;min-height:40px;display:inline-flex;align-items:center}
 .ed-row.ed-adj{gap:8px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
 .ed-adj .ed-chip{flex:0 0 auto}
 .ed-bright{display:flex;align-items:center;gap:8px;color:#fff;font-size:.88rem}
@@ -146,6 +149,11 @@ input.num{font-family:var(--font-mono);font-size:1.25rem;font-weight:600}
 
 
 <div class="wrap">
+  <div class="sbwarn" id="sbWarn" hidden role="alert">
+    <b>Abra no Chrome para salvar no Nextcloud.</b>
+    <span>O Samsung Internet não deixa enviar o PDF para outros apps. Toque no botão abaixo e, no Chrome, instale o app pelos três pontinhos &gt; Adicionar à tela inicial.</span>
+    <a class="sbbtn" id="sbOpen" href="#">Abrir no Chrome</a>
+  </div>
   <header>
     <h1>Scanner de Canhotos</h1>
     <p class="sub">Fotografe o CT-e, a nota ou o canhoto grampeado. O app acha o número da NF e o PDF já vem com o nome certo: NF quando tem canhoto, CT-e quando não tem.</p>
@@ -1384,6 +1392,12 @@ function nextDoc(){
    ao voltar do app de câmera. A foto fica só na memória desta tela, nunca vai para a galeria.
    No iPhone continua a câmera do sistema, que já funciona bem e também não salva na galeria. */
 const IS_ANDROID = /Android/i.test(navigator.userAgent);
+/* Samsung Internet bloqueia enviar arquivos para outros apps: avisa e oferece abrir no Chrome. */
+if (/SamsungBrowser/i.test(navigator.userAgent)){
+  $("sbWarn").hidden = false;
+  const u = location.href.replace(/^https?:\/\//, "").replace(/#.*$/, "");
+  $("sbOpen").href = "intent://" + u + "#Intent;scheme=https;package=com.android.chrome;end";
+}
 const camOk = () => IS_ANDROID && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
 const cam = { stream: null, lado: "frente", torch: false, busy: false };
 function camMsg(t){ const m = $("camMsg"); m.textContent = t || ""; m.hidden = !t; }
