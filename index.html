@@ -546,6 +546,11 @@ async function decodePhoto(img){
     const full = toCanvas(img, 2600, rot);
     for (const bx of boxes){ await tick(); found = zxingDecode(cropBox(full, bx)); if (found.length) return pickBest(found); }
   }
+  return null;
+}
+/* Tentativa demorada: varre a foto inteira em vários tamanhos e partes. Só roda se a leitura do texto também falhar. */
+async function decodePhotoDeep(img){
+  let found = [];
   const plan = [
     () => toCanvas(img, 1600),
     () => cropCanvas(toCanvas(img, 2400), 0, 0.5, 2000),
@@ -688,7 +693,7 @@ const isNota = d => d && (d.modelo === "55" || d.modelo === "65");
 /* Lê uma foto: código de barras primeiro, depois as chaves impressas e o canhoto (OCR). */
 async function identify(src){
   setStatus("busy", "Lendo código de barras"); setMsg("readMsg", "Procurando o código de barras na foto…");
-  const p = await decodePhoto(src);
+  let p = await decodePhoto(src);
   if (isNota(p)) return { doc: p, nums: [p.numero], canhoto: null, exact: true, via: "barras", cnpjs: [p.cnpj] };
   let r = null;
   st.ocrErr = p ? "" : "código de barras não lido";
@@ -698,6 +703,12 @@ async function identify(src){
       if (!r) st.ocrErr += (st.ocrErr ? "; " : "") + "chave impressa não encontrada na foto"; }
     catch(e){ r = null; st.ocrErr += (st.ocrErr ? "; " : "") + "leitura de texto falhou: " + ((e && (e.message || e)) + "").slice(0, 120); }
   } else st.ocrErr += (st.ocrErr ? "; " : "") + "leitura de texto não carregou";
+  if (!r && !p){
+    setStatus("busy", "Última tentativa"); setMsg("readMsg", "Tentando o código de barras de novo, com mais calma…");
+    p = await decodePhotoDeep(src);
+    if (p) st.ocrErr = "";
+    if (isNota(p)) return { doc: p, nums: [p.numero], canhoto: null, exact: true, via: "barras", cnpjs: [p.cnpj] };
+  }
   if (!r) return p ? { doc: p, nums: [], canhoto: null, exact: false, via: "barras" } : null;
   const doc = p || (r.cte ? keyInfo(r.cte.chave) : null);
   let nums = r.nfs.slice();
@@ -1486,7 +1497,7 @@ try{ const s = localStorage.getItem("autoEdit"); if (s !== null) $("autoEdit").c
 $("autoEdit").onchange = () => { try{ localStorage.setItem("autoEdit", $("autoEdit").checked ? "1" : "0"); }catch(e){} };
 
 renderClientes(); resetDoc(); renderShots(); refreshSave(); loadClientes();
-if (ocrAvailable()) setTimeout(() => { getOcr().catch(() => {}); }, 2500);
+if (ocrAvailable()) setTimeout(() => { getOcr().catch(() => {}); }, 600);
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
 </script>
